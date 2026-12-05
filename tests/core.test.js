@@ -39,7 +39,7 @@ test('chemin amont/aval autour d\'un arrêt', () => {
   assert.ok(Math.abs(pointAt(p, p.s0 - 700).bearing - 90) < 5, 'cap plein est');
 });
 
-test('véhicules : position estimée et déplacement dans le temps', () => {
+test('véhicules : avancent selon le temps restant avant le prochain arrêt', () => {
   const model = buildLineModel([trunk, brC, brD], stops.map((s) => ({ ...s })));
   const now = 1_800_000_000_000;
   const calls = [
@@ -52,14 +52,43 @@ test('véhicules : position estimée et déplacement dans le temps', () => {
   assert.equal(vs.length, 2, 'J3 est trop loin dans le temps');
   const j1 = vs.find((v) => v.id === 'J1');
   const j2 = vs.find((v) => v.id === 'J2');
-  const p0 = j1.pose(now), p1 = j1.pose(now + 30_000), p2 = j1.pose(now + 60_000);
-  assert.ok(p0.pos[0] < p1.pos[0] && p1.pos[0] < p2.pos[0], 'J1 avance vers l\'est');
-  assert.ok(dist(p2.pos, [2.32, 48.85]) < 70, 'J1 est à Bravo à l\'heure prévue');
-  assert.ok(Math.abs(dist(p0.pos, [2.32, 48.85]) - 5.5 * 60) < 70, 'J1 est à 60 s de Bravo');
+  const bravo = [2.32, 48.85], charlie = [2.38, 48.87];
+
+  // Avant Bravo : la distance restante suit le temps restant.
+  const a = j1.pose(now), b = j1.pose(now + 30_000), c = j1.pose(now + 60_000);
+  assert.ok(a.pos[0] < b.pos[0] && b.pos[0] < c.pos[0], 'J1 avance vers l\'est');
+  const da = dist(a.pos, bravo), db = dist(b.pos, bravo);
+  assert.ok(Math.abs(da - 2 * db) < 40, `à mi-temps, mi-distance (${Math.round(da)} m puis ${Math.round(db)} m)`);
+  assert.ok(dist(c.pos, bravo) < 40, 'J1 est à Bravo à l\'heure annoncée');
+  assert.ok(Math.abs(a.bearing - 90) < 5, 'cap plein est');
+
+  // Pause à l'arrêt, puis arrivée à l'heure à Charlie.
+  assert.ok(dist(j1.pose(now + 70_000).pos, bravo) < 40, 'J1 marque l\'arrêt à Bravo');
+  const mid = j1.pose(now + 340_000).pos;
+  assert.ok(mid[0] > 2.33 && mid[0] < 2.37, 'J1 est entre Bravo et Charlie');
+  assert.ok(dist(j1.pose(now + 600_000).pos, charlie) < 40, 'J1 est à Charlie à l\'heure annoncée');
+  assert.equal(j1.pose(now + 600_000 + 120_000), null, 'sans nouvelle donnée, le véhicule disparaît');
+
+  // J2 va vers Alpha : il arrive de l'est.
   const q0 = j2.pose(now);
-  assert.ok(q0.pos[0] > 2.32, 'J2 arrive de l\'est (va vers Alpha)');
+  assert.ok(q0.pos[0] > 2.32, 'J2 arrive de l\'est');
   assert.ok(Math.abs(q0.bearing - 270) < 5, 'J2 roule vers l\'ouest');
-  assert.equal(j1.pose(now + 10 * 60_000), null, 'sans nouvelle donnée, le véhicule disparaît');
+});
+
+test('véhicules : pause aux arrêts intermédiaires en remontant la ligne', () => {
+  const model = buildLineModel([trunk, brC], stops.slice(0, 3).map((s) => ({ ...s })));
+  const now = 1_800_000_000_000;
+  // Le bus arrive à Charlie dans 15 min ; il doit passer par Bravo avant.
+  const [v] = estimateVehicles(model, [{ journeyId: 'X', stopId: 'stop_area:IDFM:3', destName: 'Gare de Charlie', time: now + 900_000 }], now, 'bus');
+  const along = v.along.map((x) => x.stop.name);
+  assert.deepEqual(along.slice(0, 3), ['Alpha', 'Bravo', 'Gare de Charlie']);
+  // Cherche un moment où il est arrêté à Bravo (position identique pendant plusieurs secondes).
+  let stopped = 0;
+  for (let t = now; t < now + 900_000; t += 1000) {
+    const p = v.pose(t).pos, q = v.pose(t + 1000).pos;
+    if (dist(p, q) < 0.5 && dist(p, [2.32, 48.85]) < 40) stopped++;
+  }
+  assert.ok(stopped >= 10 && stopped <= 16, `arrêt à Bravo pendant ~15 s (${stopped} s)`);
 });
 
 test('correspondance des arrêts par identifiant ou par nom', () => {

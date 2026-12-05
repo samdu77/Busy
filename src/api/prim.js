@@ -16,6 +16,7 @@ export class KeyError extends Error {}
 let apiKey = '';
 const lineCache = new Map();
 let lineQueryWorks = null; // null = pas encore essayé
+let siriBlocked = false; // l'API prochains passages refuse cette clé : on passe par le calculateur
 
 const enc = encodeURIComponent;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -33,16 +34,33 @@ async function call(url) {
 const nav = (path, params) => call(`${NAV}/${path}${qs(params)}`);
 
 async function siri(stopId, lineId) {
+  if (siriBlocked) throw new Error('Prochains passages indisponibles');
   const ref = monitoringRefOf(stopId);
   if (lineId) {
     try {
       return parseSiri(await call(`${BASE}/stop-monitoring${qs({ MonitoringRef: ref, LineRef: lineRefOf(lineId) })}`));
-    } catch (e) {
-      if (e instanceof KeyError) throw e;
+    } catch {
       // Certains couples arrêt/ligne sont refusés : on réessaie sans la ligne.
     }
   }
-  return parseSiri(await call(`${BASE}/stop-monitoring${qs({ MonitoringRef: ref })}`));
+  try {
+    return parseSiri(await call(`${BASE}/stop-monitoring${qs({ MonitoringRef: ref })}`));
+  } catch (e) {
+    // Un refus ici veut souvent dire que cette API n'est pas ouverte pour la clé,
+    // pas que la clé est fausse : on bascule sur le calculateur.
+    if (e instanceof KeyError) siriBlocked = true;
+    throw e;
+  }
+}
+
+/** Départs du calculateur Navitia (temps réel quand il est disponible). */
+async function navDepartures(stopId, lineId) {
+  const kind = /^stop_point:/.test(stopId) ? 'stop_points' : 'stop_areas';
+  const json = await call(`${NAV}/${kind}/${enc(stopId)}/departures${qs({ count: 40, data_freshness: 'realtime', disable_geojson: true })}`);
+  let list = parseDepartures(json);
+  if (lineId) list = list.filter((d) => d.lineId === lineId);
+  list.forEach((d) => { if (d.line && d.line.id) lineCache.set(d.line.id, d.line); });
+  return list;
 }
 
 async function odsTrace(lineId) {
@@ -119,26 +137,13 @@ export const prim = {
   /** Prochains passages à un arrêt (temps réel, sinon horaires théoriques). */
   async departures(stopId, lineId) {
     let list = [];
-    let failed = null;
     try {
       list = await siri(stopId, lineId);
-    } catch (e) {
-      if (e instanceof KeyError) throw e;
-      failed = e;
+    } catch {
+      // On essaie le calculateur juste après.
     }
     if (lineId) list = list.filter((d) => !d.lineId || d.lineId === lineId);
-    if (!list.length) {
-      try {
-        const kind = /^stop_point:/.test(stopId) ? 'stop_points' : 'stop_areas';
-        const json = await nav(`${kind}/${enc(stopId)}/departures`, { count: 40, data_freshness: 'realtime', disable_geojson: true });
-        list = parseDepartures(json);
-        if (lineId) list = list.filter((d) => d.lineId === lineId);
-        list.forEach((d) => { if (d.line && d.line.id) lineCache.set(d.line.id, d.line); });
-      } catch (e) {
-        if (e instanceof KeyError) throw e;
-        if (failed) throw failed;
-      }
-    }
+    if (!list.length) list = await navDepartures(stopId, lineId);
     return list;
   },
 
@@ -153,30 +158,31 @@ export const prim = {
           return usable;
         }
         if (lineQueryWorks === null) lineQueryWorks = false;
-      } catch (e) {
-        if (e instanceof KeyError) throw e;
-        lineQueryWorks = false;
+      } catch {
+        lineQueryWorks = false; // API non ouverte pour cette clé : on interroge les arrêts un par un
       }
     }
     const stops = sampleStops(model, 12, mustStopId);
     const calls = [];
     let ok = 0;
-    for (let i = 0; i < stops.length; i += 4) {
-      const res = await Promise.allSettled(stops.slice(i, i + 4).map((s) => siri(s.id, lineId)));
-      res.forEach((r, k) => {
-        if (r.status === 'rejected') {
-          if (r.reason instanceof KeyError) throw r.reason;
-          return;
-        }
-        ok++;
-        for (const c of r.value) {
-          if (c.cancelled || (c.lineId && c.lineId !== lineId)) continue;
-          calls.push({ ...c, stopId: stops[i + k].id, time: c.arrival });
-        }
-      });
-      if (i + 4 < stops.length) await sleep(200);
-    }
-    if (!ok && stops.length) throw new Error('Temps réel indisponible');
+    let lastError = null;
+    const collect = async (fetcher, list) => {
+      for (let i = 0; i < list.length; i += 4) {
+        const res = await Promise.allSettled(list.slice(i, i + 4).map((s) => fetcher(s.id, lineId)));
+        res.forEach((r, k) => {
+          if (r.status === 'rejected') { lastError = r.reason; return; }
+          ok++;
+          for (const c of r.value) {
+            if (c.cancelled || (c.lineId && c.lineId !== lineId)) continue;
+            calls.push({ ...c, stopId: list[i + k].id, time: c.arrival });
+          }
+        });
+        if (i + 4 < list.length) await sleep(200);
+      }
+    };
+    if (!siriBlocked) await collect(siri, stops);
+    if (!ok) await collect(navDepartures, stops.slice(0, 8));
+    if (!ok && stops.length) throw lastError || new Error('Temps réel indisponible');
     return calls;
   },
 

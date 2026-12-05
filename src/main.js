@@ -84,10 +84,13 @@ function toast(msg, ms = 3200) {
   toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
 
+let keyToastAt = 0;
 function fail(e) {
   if (e instanceof KeyError) {
-    toast(prim.hasKey() ? 'Clé PRIM refusée. Vérifie-la dans les réglages.' : 'Ajoute ta clé PRIM pour voir les horaires.');
-    openPanel('settings');
+    // Message discret, une fois par minute au plus, sans ouvrir les réglages.
+    if (Date.now() - keyToastAt < 60000) return;
+    keyToastAt = Date.now();
+    toast(prim.hasKey() ? 'Clé PRIM refusée par le serveur.' : 'Ajoute ta clé PRIM dans les réglages pour voir les horaires.');
   } else {
     console.warn(e);
     toast('Données indisponibles pour le moment.');
