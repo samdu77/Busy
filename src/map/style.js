@@ -1,0 +1,63 @@
+// Fond de carte sobre en niveaux de gris (tuiles vectorielles OpenFreeMap / OpenStreetMap).
+export const PALETTES = {
+  dark: {
+    bg: '#101113', water: '#07080A', green: '#131517', building: '#17191C', buildingLine: '#1D2024',
+    minor: '#1B1D21', major: '#25282D', motorway: '#2E3238', rail: '#22252A',
+    label: '#7C828B', labelMinor: '#5B6068', halo: '#101113',
+  },
+  light: {
+    bg: '#F3F3F1', water: '#D9DDE1', green: '#E9ECE7', building: '#E9E9E6', buildingLine: '#DDDDD9',
+    minor: '#FFFFFF', major: '#FFFFFF', motorway: '#E4E5E7', rail: '#CFD1D4',
+    label: '#6F747B', labelMinor: '#9A9EA4', halo: '#FFFFFF',
+  },
+};
+
+const cls = (...c) => ['in', ['get', 'class'], ['literal', c]];
+const w = (...stops) => ['interpolate', ['exponential', 1.5], ['zoom'], ...stops];
+const name = ['coalesce', ['get', 'name:fr'], ['get', 'name']];
+
+export function buildStyle(theme) {
+  const p = PALETTES[theme] || PALETTES.dark;
+  const road = (id, filter, color, width, minzoom) => ({
+    id, type: 'line', source: 'omt', 'source-layer': 'transportation', minzoom, filter,
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': color, 'line-width': width },
+  });
+  const label = (id, filter, size, color, minzoom, maxzoom, font = 'Noto Sans Regular') => ({
+    id, type: 'symbol', source: 'omt', 'source-layer': 'place', minzoom, maxzoom, filter,
+    layout: { 'text-field': name, 'text-font': [font], 'text-size': size, 'text-max-width': 8, 'text-letter-spacing': 0.04, 'text-padding': 6 },
+    paint: { 'text-color': color, 'text-halo-color': p.halo, 'text-halo-width': 1.2 },
+  });
+  return {
+    version: 8,
+    glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+    sources: {
+      omt: { type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: '© OpenStreetMap · OpenFreeMap · Île-de-France Mobilités' },
+    },
+    layers: [
+      { id: 'bg', type: 'background', paint: { 'background-color': p.bg } },
+      { id: 'green', type: 'fill', source: 'omt', 'source-layer': 'landcover', filter: cls('wood', 'grass'), paint: { 'fill-color': p.green } },
+      { id: 'park', type: 'fill', source: 'omt', 'source-layer': 'park', paint: { 'fill-color': p.green } },
+      { id: 'water', type: 'fill', source: 'omt', 'source-layer': 'water', paint: { 'fill-color': p.water } },
+      { id: 'waterway', type: 'line', source: 'omt', 'source-layer': 'waterway', minzoom: 11, paint: { 'line-color': p.water, 'line-width': w(11, 0.6, 16, 4) } },
+      { id: 'building', type: 'fill', source: 'omt', 'source-layer': 'building', minzoom: 14, paint: { 'fill-color': p.building, 'fill-outline-color': p.buildingLine, 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 14, 0, 15, 1] } },
+      road('rail', cls('rail', 'transit'), p.rail, w(8, 0.4, 14, 1.2, 18, 3), 8),
+      road('road-minor', cls('minor', 'service', 'track'), p.minor, w(12, 0.4, 14, 1.6, 18, 12), 12),
+      road('road-mid', cls('secondary', 'tertiary'), p.major, w(9, 0.3, 13, 2, 18, 18), 9),
+      road('road-major', cls('primary', 'trunk'), p.major, w(7, 0.4, 13, 3, 18, 24), 7),
+      road('road-motorway', cls('motorway'), p.motorway, w(5, 0.5, 13, 3.6, 18, 28), 5),
+      label('label-hood', cls('suburb', 'neighbourhood', 'quarter'), 10.5, p.labelMinor, 13, 24),
+      label('label-village', cls('village', 'hamlet'), 11, p.labelMinor, 11.5, 24),
+      label('label-town', cls('town'), ['interpolate', ['linear'], ['zoom'], 9, 11, 14, 14], p.label, 9, 16),
+      label('label-city', cls('city'), ['interpolate', ['linear'], ['zoom'], 6, 12, 12, 17], p.label, 4, 14, 'Noto Sans Bold'),
+    ],
+  };
+}
+
+/** Change les couleurs du fond sans recharger la carte. */
+export function applyPalette(map, theme) {
+  for (const layer of buildStyle(theme).layers) {
+    if (!map.getLayer(layer.id)) continue;
+    for (const [k, v] of Object.entries(layer.paint || {})) map.setPaintProperty(layer.id, k, v);
+  }
+}

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Busy</title>
+</head>
+<body>
+  <div id="map"></div>
+
+  <header id="top">
+    <div class="search" id="search">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Arrêt, gare ou ligne">
+      <button id="q-clear" class="icon-btn" aria-label="Effacer" hidden><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      <button id="settings-btn" class="icon-btn" aria-label="Réglages"><svg class="ico" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+    </div>
+    <button id="route-btn" class="route-btn" aria-label="Itinéraire">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/></svg>
+      <span>Itinéraire</span>
+    </button>
+  </header>
+
+  <div id="results" class="card results" hidden></div>
+
+  <button id="locate" class="fab" aria-label="Ma position">
+    <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+  </button>
+
+  <section id="band" class="card band">
+    <button id="band-handle" class="handle" aria-label="Agrandir"><i></i></button>
+    <div id="band-head" class="band-head"></div>
+    <div id="band-body" class="band-body"></div>
+  </section>
+
+  <section id="route" class="card panel" hidden>
+    <div class="panel-head">
+      <h2>Itinéraire</h2>
+      <button class="icon-btn" data-close aria-label="Fermer"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="od">
+      <div class="od-dots"><i></i><b></b><i class="sq"></i></div>
+      <div class="od-fields">
+        <input id="from" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Départ">
+        <input id="to" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Arrivée">
+      </div>
+      <button id="swap" class="icon-btn" aria-label="Inverser"><svg class="ico" viewBox="0 0 24 24"><path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3"/></svg></button>
+    </div>
+    <div id="route-list" class="panel-body"></div>
+  </section>
+
+  <section id="settings" class="card panel" hidden>
+    <div class="panel-head">
+      <h2>Réglages</h2>
+      <button class="icon-btn" data-close aria-label="Fermer"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="panel-body">
+      <p id="welcome" class="note" hidden>Bienvenue dans <b>Busy</b>. Pour afficher les vrais horaires d'Île-de-France, l'appli a besoin de ta clé personnelle PRIM (gratuite). En attendant, tu peux lancer la démo.</p>
+      <label class="label" for="key">Clé API PRIM (Île-de-France Mobilités)</label>
+      <div class="row">
+        <input id="key" type="password" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Colle ta clé ici">
+        <button id="key-save" class="btn primary">Enregistrer</button>
+      </div>
+      <ol class="steps">
+        <li>Crée un compte gratuit sur <a href="https://prim.iledefrance-mobilites.fr" target="_blank" rel="noopener">prim.iledefrance-mobilites.fr</a>.</li>
+        <li>Ouvre ton compte, puis « Mes jetons d'authentification » et génère un jeton.</li>
+        <li>Colle-le ci-dessus. Il reste uniquement sur ton téléphone.</li>
+      </ol>
+      <label class="label">Apparence</label>
+      <div class="seg" id="theme-seg">
+        <button data-theme-pref="auto">Auto</button>
+        <button data-theme-pref="dark">Sombre</button>
+        <button data-theme-pref="light">Clair</button>
+      </div>
+      <label class="label">Découvrir</label>
+      <button id="demo-btn" class="btn wide">Lancer la démo (données fictives)</button>
+      <p class="note small">Horaires : Île-de-France Mobilités (PRIM). Fond de carte : OpenStreetMap, OpenFreeMap. La position des véhicules est estimée à partir des prochains passages en temps réel : Île-de-France Mobilités ne publie pas leur position GPS.</p>
+    </div>
+  </section>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

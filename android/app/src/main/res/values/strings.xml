@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Busy</string>
+    <string name="title_activity_main">Busy</string>
+    <string name="package_name">com.samdu77.busy</string>
+    <string name="custom_url_scheme">com.samdu77.busy</string>
+</resources>

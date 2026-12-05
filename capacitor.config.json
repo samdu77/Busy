@@ -1,0 +1,9 @@
+{
+  "appId": "com.samdu77.busy",
+  "appName": "Busy",
+  "webDir": "dist",
+  "backgroundColor": "#101113",
+  "android": {
+    "allowMixedContent": false
+  }
+}
