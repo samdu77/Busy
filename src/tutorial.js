@@ -115,7 +115,7 @@ export function setupTutorial(el, { store, check, paste, save, play, close, demo
     },
     /** Retour d'Android : page précédente, ou faux s'il faut refermer le tutoriel. */
     back() {
-      if (!page || page === LAST) return false;
+      if (!page || page === LAST) { store.set('tuto', 'vu'); return false; }
       go(page - 1);
       return true;
     },

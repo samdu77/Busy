@@ -576,6 +576,7 @@ function selectLine(line) {
 }
 
 function selectJourney(j) {
+  setQuery('');
   S.stop = null; S.filterLine = null; S.deps = [];
   clearInterval(depTimer);
   unfocusLine();

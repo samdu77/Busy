@@ -2,7 +2,7 @@
 // Une seule gamme (mi majeur pentatonique) et un seul timbre de base, une lame de bois
 // adoucie, pour que tous les sons aillent ensemble. Chaque mode de transport a sa couleur.
 
-const N = { B4: 493.88, 'C#5': 554.37, E5: 659.26, 'F#5': 739.99, 'G#5': 830.61, B5: 987.77, 'C#6': 1108.73, E6: 1318.51, 'F#6': 1479.98, B6: 1975.53 };
+const N = { 'G#4': 415.3, B4: 493.88, 'C#5': 554.37, E5: 659.26, 'F#5': 739.99, 'G#5': 830.61, B5: 987.77, 'C#6': 1108.73, E6: 1318.51, 'F#6': 1479.98, B6: 1975.53 };
 
 /* ---------- Synthèse (échantillons, sans navigateur) ---------- */
 
@@ -109,8 +109,8 @@ const steps = (t, notes, gap, o) => { notes.forEach((n, i) => t.wood(i * gap, N[
 /** nom → [durée (s), niveau, fabrication] */
 export const SOUNDS = {
   // Boutons
-  tap: [0.09, 0.24, (t) => t.tone(0, 560, { a: 0.5, from: 980, glide: 0.006, decay: 0.017 }).click(0, { a: 0.2 })],
-  main: [0.26, 0.25, (t) => t.tone(0, 560, { a: 0.3, from: 980, glide: 0.006, decay: 0.016 }).wood(0.004, N.E5, { a: 0.4, decay: 0.07 }).room(0.1)],
+  tap: [0.09, 0.24, (t) => t.tone(0, N['C#5'], { a: 0.5, from: 980, glide: 0.006, decay: 0.017 }).click(0, { a: 0.2 })],
+  main: [0.26, 0.25, (t) => t.tone(0, N['C#5'], { a: 0.3, from: 980, glide: 0.006, decay: 0.016 }).wood(0.004, N.E5, { a: 0.4, decay: 0.07 }).room(0.1)],
   seg0: [0.2, 0.24, (t) => t.wood(0, N.E5, { decay: 0.05 }).room(0.08)],
   seg1: [0.2, 0.24, (t) => t.wood(0, N['F#5'], { decay: 0.05 }).room(0.08)],
   seg2: [0.2, 0.24, (t) => t.wood(0, N.B5, { decay: 0.05 }).room(0.08)],
@@ -119,9 +119,9 @@ export const SOUNDS = {
   // Panneaux
   open: [0.36, 0.22, (t) => t.noise(0, { a: 0.09, attack: 0.05, decay: 0.05, low: 700, to: 3200, over: 0.13 }).wood(0.012, N.B4, { a: 0.2, decay: 0.06, bright: 0.5 }).wood(0.07, N['F#5'], { a: 0.28, decay: 0.08 }).room(0.14)],
   close: [0.32, 0.17, (t) => t.noise(0, { a: 0.08, attack: 0.03, decay: 0.05, low: 2800, to: 600, over: 0.12 }).wood(0.006, N['F#5'], { a: 0.24, decay: 0.05, bright: 0.5 }).wood(0.06, N.B4, { a: 0.24, decay: 0.07, bright: 0.4 }).room(0.12)],
-  snap: [0.1, 0.2, (t) => t.tone(0, 494, { a: 0.5, from: 760, glide: 0.008, decay: 0.02 }).tone(0, 988, { a: 0.1, decay: 0.012 }).click(0, { a: 0.1, low: 3500 })],
+  snap: [0.1, 0.2, (t) => t.tone(0, N.B4, { a: 0.5, from: 760, glide: 0.008, decay: 0.02 }).tone(0, N.B5, { a: 0.1, decay: 0.012 }).click(0, { a: 0.1, low: 3500 })],
   // Un arrêt choisi : une goutte
-  stop: [0.3, 0.27, (t) => t.tone(0, 920, { a: 0.5, from: 430, glide: 0.028, decay: 0.055, attack: 0.003 }).tone(0.075, 1320, { a: 0.14, from: 900, glide: 0.02, decay: 0.035 }).room(0.16)],
+  stop: [0.3, 0.27, (t) => t.tone(0, N.B5, { a: 0.5, from: 460, glide: 0.028, decay: 0.055, attack: 0.003 }).tone(0.075, N.E6, { a: 0.14, from: 900, glide: 0.02, decay: 0.035 }).room(0.16)],
   // Une couleur par mode de transport
   bus: [0.34, 0.27, (t) => t.wood(0, N.B4, { a: 0.3, decay: 0.09, bright: 0.6 }).wood(0.085, N.E5, { a: 0.34, decay: 0.1, bright: 0.7 }).room(0.12)],
   tram: [0.62, 0.19, (t) => t.bell(0, N.E6, { a: 0.3, decay: 0.16 }).bell(0.11, N.E6, { a: 0.22, decay: 0.2 }).room(0.16)],
@@ -135,7 +135,7 @@ export const SOUNDS = {
   arrive: [1.4, 0.42, (t) => { steps(t, ['E5', 'G#5', 'B5', 'E6'], 0.1, (i) => ({ a: 0.26 + 0.03 * i, decay: 0.12 + 0.04 * i })); for (const n of ['E5', 'B5', 'E6']) t.tone(0.42, N[n], { a: 0.11, attack: 0.02, decay: 0.3 }); return t.room(0.24, 1.6); }],
   // Résultats
   ok: [0.7, 0.27, (t) => steps(t, ['E5', 'B5', 'E6'], 0.075, (i) => ({ a: 0.26 + 0.04 * i, decay: 0.08 + 0.04 * i })).room(0.18, 1.2)],
-  error: [0.36, 0.3, (t) => { for (const [at, f] of [[0, 494], [0.12, 415]]) t.tone(at, f, { a: 0.36, from: f * 1.12, glide: 0.02, decay: 0.05, attack: 0.004 }).tone(at, f * 2, { a: 0.2, decay: 0.035, attack: 0.004 }).tone(at, f * 3, { a: 0.08, decay: 0.02 }); return t.room(0.08); }],
+  error: [0.36, 0.3, (t) => { for (const [at, f] of [[0, N.B4], [0.12, N['G#4']]]) t.tone(at, f, { a: 0.36, from: f * 1.12, glide: 0.02, decay: 0.05, attack: 0.004 }).tone(at, f * 2, { a: 0.2, decay: 0.035, attack: 0.004 }).tone(at, f * 3, { a: 0.08, decay: 0.02 }); return t.room(0.08); }],
 };
 
 /** Échantillons d'un son (mono, entre −1 et 1). */

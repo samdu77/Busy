@@ -92,7 +92,12 @@ export class MapView {
   fit(coords, maxZoom = 15.2) {
     if (!coords.length) return;
     const [w, s, e, n] = bbox(coords);
-    this.map.fitBounds([[w, s], [e, n]], { padding: this.pad, maxZoom, pitch: 52, duration: 1100, essential: true });
+    // La marge laissée par le déplacement précédent est conservée par la carte : on n'ajoute que la différence,
+    // sinon elle compte double et la ligne est cadrée trop petit (ou plus du tout sur un petit écran).
+    const kept = this.map.getPadding(), { pad } = this;
+    const padding = Object.fromEntries(Object.keys(pad).map((k) => [k, pad[k] - (kept[k] || 0)]));
+    const view = this.map.cameraForBounds([[w, s], [e, n]], { padding, maxZoom, bearing: this.map.getBearing() });
+    if (view) this.map.flyTo({ ...view, pitch: 52, duration: 1100, essential: true });
   }
 
   flyTo(lon, lat, zoom = 15) {
