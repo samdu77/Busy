@@ -55,6 +55,7 @@ export class MapView {
       const f = e.features && e.features[0];
       if (f && this.handlers.onStop) this.handlers.onStop(f.properties.id);
     });
+    map.on('dragstart', () => this.handlers.onDrag && this.handlers.onDrag());
     this.paintTheme();
   }
 
@@ -93,10 +94,16 @@ export class MapView {
     this.map.flyTo({ center: [lon, lat], zoom: Math.max(zoom, Math.min(this.map.getZoom(), 16.5)), pitch: 52, padding: this.pad, duration: 1000, essential: true });
   }
 
+  /** Guidage : caméra derrière l'utilisateur. */
+  follow(lon, lat, { zoom = 16.6, bearing = null } = {}) {
+    this.map.easeTo({ center: [lon, lat], zoom, pitch: 60, ...(bearing === null ? {} : { bearing }), padding: this.pad, duration: 900, essential: true });
+  }
+
   /** Affiche une ligne : tracé, arrêts et couche 3D. */
-  showLine(line, lines, stops, { fit = true } = {}) {
-    this.set('trace', lines.map((c) => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: c } })));
-    this.set('stops', stops.map((s) => ({ type: 'Feature', properties: { id: s.id, name: s.name }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } })));
+  showLine(line, lines, stops, { fit = true, live = false } = {}) {
+    this.layer3d.live = live;
+    this.set('trace', live ? [] : lines.map((c) => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: c } })));
+    this.set('stops', live ? [] : stops.map((s) => ({ type: 'Feature', properties: { id: s.id, name: s.name }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } })));
     const all = lines.flat().concat(stops.map((s) => [s.lon, s.lat]));
     if (!all.length) return;
     const [w, s, e, n] = bbox(all);

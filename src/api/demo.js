@@ -108,29 +108,37 @@ export const demo = {
     return l.stops.flatMap((s) => passages(l, s, now, 2));
   },
 
-  async journeys(from, to) {
+  async journeys(from, to, when = { mode: 'now' }) {
     const l = LINES[0];
     const near = (p) => l.stops.reduce((a, s) => (dist([s.lon, s.lat], [p.lon, p.lat]) < dist([a.lon, a.lat], [p.lon, p.lat]) ? s : a));
     const a = near(from), b = near(to);
     if (a === b) return [];
-    const now = Date.now();
     const w1 = Math.round(dist([from.lon, from.lat], [a.lon, a.lat]) / 1.2);
     const w2 = Math.round(dist([to.lon, to.lat], [b.lon, b.lat]) / 1.2);
-    const dep = passages(l, a, now + w1 * 1000, 2).find((p) => (b.s > a.s) === (p.destRef === l.stops[l.stops.length - 1].id));
-    if (!dep) return [];
     const ride = Math.round(Math.abs(b.s - a.s) / l.speed);
+    const total = (w1 + ride + w2) * 1000;
+    const last = l.stops[l.stops.length - 1].id;
+    const arrive = when.mode === 'arr';
+    const start = when.mode === 'now' ? Date.now() : arrive ? when.at - total - 3 * l.def.headway * 1000 : when.at;
+    let deps = passages(l, a, start + w1 * 1000, 4).filter((p) => (b.s > a.s) === (p.destRef === last));
+    if (arrive) deps = deps.filter((p) => p.time + (ride + w2) * 1000 <= when.at).reverse();
     const lo = Math.min(a.s, b.s), hi = Math.max(a.s, b.s);
-    const mid = l.stops.filter((s) => s.s >= lo && s.s <= hi).map((s) => [s.lon, s.lat]);
+    const mid = l.stops.filter((s) => s.s >= lo && s.s <= hi);
     if (b.s < a.s) mid.reverse();
-    const t0 = dep.time - w1 * 1000;
-    return [{
-      duration: w1 + ride + w2, dep: t0, arr: dep.time + (ride + w2) * 1000, transfers: 0, walk: w1 + w2,
-      sections: [
-        { kind: 'walk', duration: w1, dep: t0, arr: dep.time, from: from.name, to: a.name, coords: [[from.lon, from.lat], [a.lon, a.lat]] },
-        { kind: 'pt', duration: ride, dep: dep.time, arr: dep.time + ride * 1000, from: a.name, to: b.name, coords: mid, direction: dep.destName, stops: mid.length - 1, line: l.line },
-        { kind: 'walk', duration: w2, dep: dep.time + ride * 1000, arr: dep.time + (ride + w2) * 1000, from: b.name, to: to.name, coords: [[b.lon, b.lat], [to.lon, to.lat]] },
-      ],
-    }];
+    return deps.slice(0, 3).map((dep) => {
+      const t0 = dep.time - w1 * 1000, t1 = dep.time + ride * 1000;
+      return {
+        duration: w1 + ride + w2, dep: t0, arr: t1 + w2 * 1000, transfers: 0, walk: w1 + w2,
+        sections: [
+          { kind: 'walk', duration: w1, dep: t0, arr: dep.time, from: from.name, to: a.name, coords: [[from.lon, from.lat], [a.lon, a.lat]] },
+          {
+            kind: 'pt', duration: ride, dep: dep.time, arr: t1, from: a.name, to: b.name, coords: mid.map((s) => [s.lon, s.lat]), direction: dep.destName, stops: mid.length - 1, line: l.line, fromId: a.id,
+            stopList: mid.map((s) => ({ name: s.name, lon: s.lon, lat: s.lat, arr: dep.time + (Math.abs(s.s - a.s) / l.speed) * 1000 })),
+          },
+          { kind: 'walk', duration: w2, dep: t1, arr: t1 + w2 * 1000, from: b.name, to: to.name, coords: [[b.lon, b.lat], [to.lon, to.lat]] },
+        ],
+      };
+    });
   },
 
   async nearby() { return []; },

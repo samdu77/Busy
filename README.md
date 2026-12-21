@@ -7,6 +7,9 @@ Appli Android des horaires de bus, tram, métro, RER et trains d'Île-de-France.
 - Bandeau en bas avec les prochains passages et un compte à rebours.
 - La ligne regardée s’affiche en vrai volume sur la carte (bâtiments en 3D), avec des véhicules articulés qui épousent les courbes, vitres et phares allumés en thème sombre.
 
+- **Itinéraire** : partir maintenant, partir à ou arriver à une heure choisie, puis **Commencer** pour être guidé étape par étape (GPS, retards, alerte avant de descendre, recalcul).
+- **Tutoriel** au premier lancement pour obtenir et tester sa clé Île-de-France Mobilités.
+
 ## Installer l'APK
 
 Chaque envoi sur la branche `main` compile un APK avec GitHub Actions.
@@ -40,7 +43,7 @@ La clé reste uniquement sur le téléphone. Sans clé, le bouton **Lancer la d�
 ```bash
 npm install
 npm run dev        # appli dans le navigateur (ajoute ?demo à l'adresse pour la démo)
-npm test           # tests de la logique (géométrie, positions, lecture des API)
+npm test           # tests de la logique (géométrie, positions, guidage, lecture des API)
 npm run sync       # build web + copie dans le projet Android
 ```
 

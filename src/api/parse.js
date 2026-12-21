@@ -130,6 +130,12 @@ export function navitiaTime(s) {
   return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
 }
 
+/** Date → format Navitia local AAAAMMJJTHHMMSS. */
+export function toNavitiaTime(ms) {
+  const d = new Date(ms), p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}00`;
+}
+
 const cleanDir = (s) => String(s || '').replace(/\s*\([^)]*\)\s*$/, '');
 
 /** Prochains passages SIRI Lite (StopMonitoring ou EstimatedTimetable). */
@@ -231,6 +237,10 @@ export function parseJourneys(json) {
           kind: 'pt',
           direction: cleanDir(di.direction),
           stops: Math.max(0, arr(s.stop_date_times).length - 1),
+          fromId: (s.from && s.from.stop_point && s.from.stop_point.stop_area && s.from.stop_point.stop_area.id) || (s.from && s.from.id) || '',
+          stopList: arr(s.stop_date_times).filter((x) => x.stop_point && x.stop_point.coord).map((x) => ({
+            name: x.stop_point.name || '', lon: +x.stop_point.coord.lon, lat: +x.stop_point.coord.lat, arr: navitiaTime(x.arrival_date_time || x.departure_date_time),
+          })),
           line: { id: link ? link.id : '', code: di.code || di.label || '?', name: di.name || '', color, textColor: hex(di.text_color, null) || contrast(color), mode: modeOf(di.physical_mode, di.commercial_mode), network: di.network || '' },
         });
       } else if (s.type === 'street_network' || s.type === 'crow_fly') {

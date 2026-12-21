@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dist, buildGraph, nearestNode, shortestTree, pathThrough, pointAt, toLines, spread } from '../src/lib/geo.js';
 import { buildLineModel, estimateVehicles, matchStop, sampleStops } from '../src/lib/vehicles.js';
-import { parseSiri, parseJourneys, parsePtObjects, parseLineStops, parseDepartures, monitoringRefOf, lineRefOf, lineIdOfRef, modeOf, normLine, navitiaTime } from '../src/api/parse.js';
+import { parseSiri, parseJourneys, parsePtObjects, parseLineStops, parseDepartures, monitoringRefOf, lineRefOf, lineIdOfRef, modeOf, normLine, navitiaTime, toNavitiaTime } from '../src/api/parse.js';
+import { buildSteps, status, advance, matchDeparture, lookAhead } from '../src/lib/guide.js';
 import { demo } from '../src/api/demo.js';
 
 // Ligne en Y : tronc A→B puis deux branches B→C et B→D.
@@ -202,4 +203,64 @@ test('mode démo : passages cohérents et véhicules en mouvement', async () => 
   }
   const j = await demo.journeys({ name: 'A', lon: 2.2945, lat: 48.8590 }, { name: 'B', lon: 2.369, lat: 48.853 });
   assert.equal(j[0].sections[1].kind, 'pt');
+});
+
+test('itinéraire : partir à / arriver à', async () => {
+  const A = { name: 'A', lon: 2.2950, lat: 48.8590 }, B = { name: 'B', lon: 2.369, lat: 48.853 };
+  const at = new Date(2027, 0, 5, 8, 30).getTime();
+  const dep = await demo.journeys(A, B, { mode: 'dep', at });
+  assert.ok(dep.length > 1 && dep.every((j) => j.dep >= at), 'aucun départ avant l\'heure choisie');
+  const arr = await demo.journeys(A, B, { mode: 'arr', at });
+  assert.ok(arr.length && arr.every((j) => j.arr <= at), 'aucune arrivée après l\'heure choisie');
+  assert.ok(at - arr[0].arr < 15 * 60_000, 'le premier proposé arrive au plus près');
+  assert.equal(toNavitiaTime(at), '20270105T083000');
+  assert.equal(navitiaTime(toNavitiaTime(at)), at);
+});
+
+test('guidage : les étapes avancent avec le GPS, puis avec les horaires sans GPS', async () => {
+  const [j] = await demo.journeys({ name: 'Maison', lon: 2.2950, lat: 48.8610 }, { name: 'Bureau', lon: 2.3700, lat: 48.8560 });
+  const steps = buildSteps(j);
+  assert.deepEqual(steps.map((s) => s.type), ['walk', 'board', 'ride', 'walk', 'done']);
+  const [walk, board, ride] = steps;
+  const at = (pos, t) => ({ pos, acc: 10, t });
+  const home = [2.2950, 48.8610];
+
+  assert.equal(advance(steps, 0, at(home, walk.dep), walk.dep), 0, 'au départ, on marche');
+  assert.ok(Math.abs(status(walk, at(home, walk.dep), walk.dep).meters - dist(home, walk.end)) < 5);
+  assert.equal(advance(steps, 0, at(walk.end, walk.arr - 30_000), walk.arr - 30_000), 1, 'arrivé à l\'arrêt : on attend');
+  assert.equal(advance(steps, 1, at(board.end, board.dep + 30_000), board.dep + 30_000), 1, 'à quai, pas encore monté');
+  assert.ok(status(board, at(board.end, board.dep + 120_000), board.dep + 120_000).missed, 'toujours à l\'arrêt : bus raté');
+  assert.ok(!status(board, at(board.end, board.dep + 120_000), board.dep + 120_000, 300_000).missed, 'un retard connu n\'est pas un bus raté');
+
+  const third = ride.stopList[3];
+  assert.equal(advance(steps, 1, at([third.lon, third.lat], third.arr), third.arr), 2, 'loin sur la ligne : on est à bord');
+  const st = status(ride, at([third.lon, third.lat], third.arr), third.arr);
+  assert.equal(st.left, ride.stopList.length - 4);
+  assert.equal(st.next, ride.stopList[4].name);
+  const before = ride.stopList.at(-2);
+  assert.ok(status(ride, at([before.lon, before.lat], before.arr), before.arr).soon, 'prévient avant la descente');
+  assert.equal(advance(steps, 2, at(ride.end, ride.arr), ride.arr), 3, 'descendu : on marche');
+  assert.equal(advance(steps, 3, at([2.3700, 48.8560], j.arr), j.arr), 4, 'arrivé');
+
+  // Sous terre : la dernière position est périmée, seules les heures comptent.
+  const old = at(board.end, board.dep - 60_000);
+  assert.equal(advance(steps, 1, old, board.dep + 60_000), 2);
+  assert.equal(advance(steps, 1, old, board.dep + 60_000, 300_000), 1, 'le retard décale la montée');
+  assert.equal(advance(steps, 1, null, ride.arr + 30_000), 3);
+});
+
+test('guidage : retrouve le passage réel dans la bonne direction', () => {
+  const dep = 1_800_000_000_000;
+  const step = { direction: 'Gare de Lyon', dep };
+  const d = (destName, dt, x = {}) => ({ destName, time: dep + dt, realtime: true, ...x });
+  assert.equal(matchDeparture(step, [d('Nanterre', 0), d('Paris Gare de Lyon', 180_000), d('Gare de Lyon', 900_000)]).time, dep + 180_000);
+  assert.equal(matchDeparture(step, [d('Nanterre', 0), d('Gare de Lyon', 0, { cancelled: true })]), null);
+  assert.equal(matchDeparture(step, [d('Gare de Lyon', 0, { realtime: false })]), null);
+});
+
+test('guidage : la carte regarde vers la suite du trajet', () => {
+  const path = [[2.30, 48.85], [2.31, 48.85], [2.31, 48.86]];
+  const p = lookAhead(path, [2.305, 48.85], 100);
+  assert.ok(Math.abs(dist(p, [2.305, 48.85]) - 100) < 3 && p[0] > 2.305);
+  assert.deepEqual(lookAhead(path, [2.31, 48.86], 100), [2.31, 48.86]);
 });

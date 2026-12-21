@@ -2,7 +2,7 @@
 import { getJSON, qs, HttpError } from './http.js';
 import {
   parseSiri, parsePtObjects, parsePlaces, parseLineStops, parseDepartures, parseJourneys,
-  normLine, lineGeometry, lineRefOf, monitoringRefOf,
+  toNavitiaTime, normLine, lineGeometry, lineRefOf, monitoringRefOf,
 } from './parse.js';
 import { toLines } from '../lib/geo.js';
 import { sampleStops, matchStop } from '../lib/vehicles.js';
@@ -186,9 +186,23 @@ export const prim = {
     return calls;
   },
 
-  async journeys(from, to) {
+  /** Teste une clé sans l'enregistrer : 'ok', 'refused' ou 'network'. */
+  async check(k) {
+    try {
+      await getJSON(`${NAV}/places${qs({ q: 'chatelet', count: 1 })}`, { apikey: k, Accept: 'application/json' });
+      return 'ok';
+    } catch (e) {
+      if (e instanceof HttpError && (e.status === 401 || e.status === 403)) return 'refused';
+      if (e instanceof HttpError && e.status === 429) return 'ok'; // quota atteint : la clé est reconnue
+      return 'network';
+    }
+  },
+
+  /** @param when {mode: 'now' | 'dep' | 'arr', at: ms} */
+  async journeys(from, to, when = { mode: 'now' }) {
     const point = (p) => (p.id && !/^-?\d/.test(p.id) ? p.id : `${p.lon};${p.lat}`);
-    const json = await nav('journeys', { from: point(from), to: point(to), count: 5, data_freshness: 'realtime' });
+    const json = await nav('journeys', { from: point(from), to: point(to), count: 5, data_freshness: 'realtime',
+      ...(when.mode === 'now' ? {} : { datetime: toNavitiaTime(when.at), datetime_represents: when.mode === 'arr' ? 'arrival' : 'departure' }) });
     return parseJourneys(json);
   },
 

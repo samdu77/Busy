@@ -22,6 +22,8 @@
     </button>
   </header>
 
+  <section id="guide" class="guide" hidden aria-live="polite"></section>
+
   <div id="results" class="card results" hidden></div>
 
   <button id="locate" class="fab" aria-label="Ma position">
@@ -47,6 +49,18 @@
       </div>
       <button id="swap" class="icon-btn" aria-label="Inverser"><svg class="ico" viewBox="0 0 24 24"><path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3"/></svg></button>
     </div>
+    <div class="when">
+      <div class="seg" id="when-seg">
+        <button data-when="now" class="on">Maintenant</button>
+        <button data-when="dep">Partir à</button>
+        <button data-when="arr">Arriver à</button>
+      </div>
+      <div class="when-at" id="when-at" hidden>
+        <input id="when-date" type="date" aria-label="Date">
+        <input id="when-time" type="time" aria-label="Heure">
+      </div>
+      <p class="when-note" id="when-note" hidden>Cette heure est déjà passée.</p>
+    </div>
     <div id="route-list" class="panel-body"></div>
   </section>
 
@@ -56,17 +70,12 @@
       <button class="icon-btn" data-close aria-label="Fermer"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="panel-body">
-      <p id="welcome" class="note" hidden>Bienvenue dans <b>Busy</b>. Pour afficher les vrais horaires d'Île-de-France, l'appli a besoin de ta clé personnelle PRIM (gratuite). En attendant, tu peux lancer la démo.</p>
-      <label class="label" for="key">Clé API PRIM (Île-de-France Mobilités)</label>
+      <label class="label" for="key">Clé Île-de-France Mobilités (PRIM)</label>
       <div class="row">
         <input id="key" type="password" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Colle ta clé ici">
         <button id="key-save" class="btn primary">Enregistrer</button>
       </div>
-      <ol class="steps">
-        <li>Crée un compte gratuit sur <a href="https://prim.iledefrance-mobilites.fr" target="_blank" rel="noopener">prim.iledefrance-mobilites.fr</a>.</li>
-        <li>Ouvre ton compte, puis « Mes jetons d'authentification » et génère un jeton.</li>
-        <li>Colle-le ci-dessus. Il reste uniquement sur ton téléphone.</li>
-      </ol>
+      <button id="tuto-btn" class="btn wide gap">Comment obtenir ma clé ?</button>
       <label class="label">Apparence</label>
       <div class="seg" id="theme-seg">
         <button data-theme-pref="auto">Auto</button>
@@ -78,6 +87,8 @@
       <p class="note small">Horaires : Île-de-France Mobilités (PRIM). Fond de carte : OpenStreetMap, OpenFreeMap. La position des véhicules est estimée à partir des prochains passages en temps réel : Île-de-France Mobilités ne publie pas leur position GPS.</p>
     </div>
   </section>
+
+  <section id="tuto" class="card panel tuto" hidden></section>
 
   <div id="toast" class="toast" hidden></div>
   <script type="module" src="/src/main.js"></script>

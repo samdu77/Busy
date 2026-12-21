@@ -49,6 +49,7 @@ export class TransitLayer {
     this.selected = null;
     this.journey = null;
     this.line = null;
+    this.live = false; // guidage : véhicules visibles pendant un itinéraire
     this.dark = true;
     this.fleet = null;
     this.lastFrame = 0;
@@ -342,7 +343,7 @@ export class TransitLayer {
     const wide = model.width * FAT * scale;
     const z = half * RIBBON_TOP;
     let n = 0, ns = 0, nb = 0;
-    for (const v of this.journey ? [] : this.list) {
+    for (const v of this.journey && !this.live ? [] : this.list) {
       // Chaque voiture est posée sur ses deux bogies : elle pivote dans les courbes.
       const poses = v.poses(now, offs.flatMap((o, i) => [o + reach[i], o - reach[i]]));
       if (!poses) continue;

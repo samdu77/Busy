@@ -1,16 +1,25 @@
 import '@fontsource-variable/figtree';
 import './styles.css';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { MapView } from './map/mapview.js';
 import { prim, KeyError } from './api/prim.js';
 import { demo } from './api/demo.js';
 import { buildLineModel, estimateVehicles } from './lib/vehicles.js';
-import { shortestTree, dist } from './lib/geo.js';
+import { shortestTree, dist, bearing } from './lib/geo.js';
+import { buildSteps, status as stepStatus, advance, matchDeparture, isFresh, lookAhead } from './lib/guide.js';
+import { setupTutorial } from './tutorial.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad = (n) => String(n).padStart(2, '0');
+/** « demain », « mar. 5 janv. »… vide si c'est aujourd'hui. */
+const day = (ms) => {
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  const d1 = new Date(ms); d1.setHours(0, 0, 0, 0);
+  const n = Math.round((d1 - d0) / 86400000);
+  return n === 0 ? '' : n === 1 ? 'demain' : d1.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+};
 const clock = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const store = {
   get(k, d = '') { try { return localStorage.getItem('busy.' + k) ?? d; } catch { return d; } },
@@ -20,11 +29,19 @@ const store = {
 const ICON = {
   pin: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>',
   walk: '<svg class="ico" viewBox="0 0 24 24"><circle cx="13" cy="4.5" r="1.8"/><path d="m9 21 2.5-6.5L9 12l1.5-4.5L14 9l2 3h3M11.5 14.5 15 17l1 4"/></svg>',
+  go: '<svg class="ico" viewBox="0 0 24 24"><path d="M20 4 4 11l7 2 2 7z" fill="currentColor"/></svg>',
+  redo: '<svg class="ico" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 3v5h-5"/></svg>',
+  back: '<svg class="ico" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+  flag: '<svg class="ico" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg>',
   close: '<svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   me: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
 };
 
 const WAVES = '<svg class="waves" viewBox="0 0 12 12" aria-label="Temps réel"><path d="M2 10a0 0 0 0 1 0 0M2 6a4 4 0 0 1 4 4M2 2a8 8 0 0 1 8 8"/></svg>';
+
+// Petites fonctions Android : garder l'écran allumé, lire le presse-papiers.
+const Native = registerPlugin('BusyNative');
+const onPhone = Capacitor.isNativePlatform();
 
 const S = {
   api: prim,
@@ -39,9 +56,11 @@ const S = {
   pick: null,
   vehicles: 0,
   journey: null,
+  guide: null, // guidage en cours
   user: null,
   nearby: [],
   route: { from: null, to: null, active: 'from' },
+  when: { mode: 'now', at: 0 },
 };
 let map;
 let depTimer = 0;
@@ -60,7 +79,7 @@ function applyTheme() {
   document.documentElement.dataset.theme = S.theme;
   document.querySelectorAll('[data-theme-pref]').forEach((b) => b.classList.toggle('on', b.dataset.themePref === S.themePref));
   if (map) map.ready.then(() => map.setTheme(S.theme));
-  if (Capacitor.isNativePlatform()) {
+  if (onPhone) {
     StatusBar.setStyle({ style: S.theme === 'dark' ? Style.Dark : Style.Light }).catch(() => {});
   }
 }
@@ -73,7 +92,7 @@ function fixInsets() {
   probe.remove();
   const m = /Android (\d+)/.exec(navigator.userAgent);
   // Android 15+ dessine l'appli sous les barres système : marge de secours si la WebView ne la donne pas.
-  if (Capacitor.isNativePlatform() && m && +m[1] >= 15 && top === 0) {
+  if (onPhone && m && +m[1] >= 15 && top === 0) {
     document.documentElement.style.setProperty('--sat', '34px');
     document.documentElement.style.setProperty('--sab', '18px');
   }
@@ -93,7 +112,7 @@ function fail(e) {
     // Message discret, une fois par minute au plus, sans ouvrir les réglages.
     if (Date.now() - keyToastAt < 60000) return;
     keyToastAt = Date.now();
-    toast(prim.hasKey() ? 'Clé PRIM refusée par le serveur.' : 'Ajoute ta clé PRIM dans les réglages pour voir les horaires.');
+    toast(prim.hasKey() ? 'Clé PRIM refusée par le serveur.' : 'Ajoute ta clé dans les réglages pour voir les horaires.');
   } else {
     console.warn(e);
     toast('Données indisponibles pour le moment.');
@@ -154,7 +173,10 @@ function tick() {
   if (j && S.journey) {
     const s = Math.max(0, Math.round((S.journey.dep - now) / 1000));
     j.textContent = s >= 3600 ? clock(S.journey.dep) : `${Math.floor(s / 60)}:${pad(s % 60)}`;
+    const meta = s >= 3600 ? ['départ', day(S.journey.dep)].filter(Boolean).join(' ') : 'avant le départ';
+    if (j.nextElementSibling.textContent !== meta) j.nextElementSibling.textContent = meta;
   }
+  if (S.guide) tickGuide();
 }
 
 /* ---------- Bandeau du bas ---------- */
@@ -187,12 +209,14 @@ function renderBand() {
   const closeBtn = `<button class="icon-btn" id="band-close" aria-label="Fermer">${ICON.close}</button>`;
   const now = Date.now();
 
-  if (S.journey) {
+  if (S.guide) {
+    renderGuideBand(head, body);
+  } else if (S.journey) {
     const j = S.journey;
     const first = j.sections[0], last = j.sections[j.sections.length - 1];
     head.innerHTML = `<div class="title"><h1>${esc(first.from || 'Départ')} → ${esc(last.to || 'Arrivée')}</h1>
-      <div class="sub">${clock(j.dep)} – ${clock(j.arr)} · ${Math.round(j.duration / 60)} min${j.transfers ? ` · ${j.transfers} corresp.` : ''}</div></div>${closeBtn}`;
-    body.innerHTML = `<div class="trip-hero"><div class="big" data-trip></div><div class="meta">avant le départ</div></div>
+      <div class="sub">${day(j.dep) ? day(j.dep) + ' · ' : ''}${clock(j.dep)} – ${clock(j.arr)} · ${Math.round(j.duration / 60)} min${j.transfers ? ` · ${j.transfers} corresp.` : ''}</div></div>${closeBtn}`;
+    body.innerHTML = `<div class="trip-hero"><div class="big" data-trip></div><div class="meta"></div><button class="go" id="go-btn">${ICON.go}Commencer</button></div>
       <div class="legs">${legs(j)}</div>
       ${j.sections.map((s) => s.kind === 'wait' ? '' : `<div class="step"><div class="rail" style="${s.kind === 'pt' ? `background:${esc(s.line.color)};opacity:1` : ''}"></div><div>
         <div class="s1">${s.kind === 'pt' ? `${badge(s.line, 'sm')} ${esc(s.direction ? 'vers ' + s.direction : s.line.name)}` : (s.transfer ? 'Correspondance à pied' : 'Marche')}</div>
@@ -229,7 +253,7 @@ function renderBand() {
       : S.nearby.map((s) => `<button class="chip" data-near="${esc(s.id)}">${ICON.pin}${esc(s.name)}</button>`).join('');
     head.innerHTML = `<div class="title home"><h1>On va où ?</h1><div class="sub">${S.api.demo ? '<i class="dot demo"></i>Démo · données fictives' : prim.hasKey() ? 'Bus, tram, métro, RER et trains d\'Île-de-France' : 'Clé PRIM requise pour les horaires'}</div></div>`;
     body.innerHTML = `<div class="hint">${S.api.demo ? 'Choisis une ligne de démonstration.' : 'Cherche un arrêt ou une ligne pour voir les prochains passages.'}</div>
-      <div class="chips">${chips}<button class="chip" id="near-btn">${ICON.me}Autour de moi</button>${!S.api.demo && !prim.hasKey() ? '<button class="chip" id="demo-chip">Voir la démo</button>' : ''}</div>`;
+      <div class="chips">${!S.api.demo && !prim.hasKey() ? '<button class="chip hot" id="tuto-chip">Ajouter ma clé</button>' : ''}${chips}<button class="chip" id="near-btn">${ICON.me}Autour de moi</button>${!S.api.demo && !prim.hasKey() ? '<button class="chip" id="demo-chip">Voir la démo</button>' : ''}</div>`;
   }
   tick();
 }
@@ -282,7 +306,7 @@ async function focusLine(lineId, { fit = true } = {}) {
     S.line = { ...det.line, stops: det.stops, model };
     S.vehicles = 0;
     await map.ready;
-    map.showLine(S.line, det.lines, det.stops, { fit });
+    map.showLine(S.line, det.lines, det.stops, { fit, live: !!S.guide });
     if (S.stop) map.selectStop(S.stop, S.line.color);
     renderBand();
     const run = () => refreshVehicles(token);
@@ -476,12 +500,16 @@ function setRoutePoint(which, place) {
 async function computeRoute() {
   const { from, to } = S.route;
   if (!from || !to) return;
+  const seq = ++placeSeq;
   document.activeElement && document.activeElement.blur();
   $('#route-list').innerHTML = '<div class="spin"></div>';
   try {
-    lastJourneys = await S.api.journeys(from, to);
-    $('#route-list').innerHTML = lastJourneys.map((j, i) => `<button class="jr" data-jr="${i}"><div class="top"><span class="dur">${Math.round(j.duration / 60)} min</span><span class="hrs">${clock(j.dep)} – ${clock(j.arr)}</span></div><div class="legs">${legs(j)}</div></button>`).join('') || '<div class="empty">Aucun itinéraire trouvé.</div>';
+    const found = await S.api.journeys(from, to, S.when);
+    if (seq !== placeSeq) return;
+    lastJourneys = found.map((j) => ({ ...j, dest: to }));
+    $('#route-list').innerHTML = lastJourneys.map((j, i) => `<button class="jr" data-jr="${i}"><div class="top"><span class="dur">${Math.round(j.duration / 60)} min</span><span class="hrs">${day(j.dep) ? `${day(j.dep)} · ` : ''}${clock(j.dep)} – ${clock(j.arr)}</span></div><div class="legs">${legs(j)}</div></button>`).join('') || '<div class="empty">Aucun itinéraire trouvé.</div>';
   } catch (e) {
+    if (seq !== placeSeq) return;
     $('#route-list').innerHTML = '<div class="empty">Itinéraire indisponible.</div>';
     fail(e);
   }
@@ -519,18 +547,317 @@ async function aroundMe() {
   }
 }
 
+/* ---------- Heure de l'itinéraire ---------- */
+
+const isoDay = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+
+function renderWhen() {
+  const w = S.when;
+  document.querySelectorAll('[data-when]').forEach((b) => b.classList.toggle('on', b.dataset.when === w.mode));
+  $('#when-at').hidden = w.mode === 'now';
+  $('#when-note').hidden = w.mode === 'now' || w.at > Date.now() - 60000;
+  if (w.mode === 'now') return;
+  $('#when-date').value = isoDay(w.at);
+  $('#when-date').min = isoDay(Date.now());
+  $('#when-time').value = clock(w.at);
+}
+
+function setWhen(mode) {
+  const step = 5 * 60000;
+  if (mode !== 'now' && S.when.mode === 'now') S.when.at = Math.ceil((Date.now() + (mode === 'arr' ? 3600000 : 0)) / step) * step;
+  S.when.mode = mode;
+  renderWhen();
+  computeRoute();
+}
+
+function onWhenInput() {
+  const [y, m, d] = $('#when-date').value.split('-').map(Number);
+  const [h, mn] = $('#when-time').value.split(':').map(Number);
+  if (!y || !isFinite(h)) return; // champ vidé : on garde l'heure précédente
+  S.when.at = new Date(y, m - 1, d, h, mn).getTime();
+  renderWhen();
+  computeRoute();
+}
+
+/* ---------- Guidage ---------- */
+
+let liveTimer = 0;
+let wakeLock = null;
+
+async function keepScreenOn(on) {
+  try {
+    if (onPhone) await Native.keepOn({ on });
+    else if (on && navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen');
+    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch { /* l'écran s'éteindra normalement */ }
+}
+
+const buzz = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch { /* sans vibreur */ } };
+
+function saveGuide() {
+  const G = S.guide;
+  store.set('guide', G ? JSON.stringify({ journey: G.journey, i: G.i, demo: S.api.demo }) : '');
+}
+
+function startGuide(journey, i = 0) {
+  if (S.guide) stopWatch();
+  S.journey = journey;
+  S.guide = { journey, steps: buildSteps(journey), i, fix: S.guide ? S.guide.fix : null, delay: 0, nextDelay: 0, live: false, vehicle: '', follow: true, holdUntil: 0, warned: -1, watch: null };
+  document.body.classList.add('guiding');
+  document.body.classList.remove('band-open');
+  $('#guide').hidden = false;
+  map.ready.then(() => { map.showJourney(journey); enterStep(); });
+  if (navigator.geolocation) {
+    S.guide.watch = navigator.geolocation.watchPosition(onFix, () => {}, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+  }
+  keepScreenOn(true);
+  renderBand();
+  syncPad();
+}
+
+function stopWatch() {
+  if (S.guide && S.guide.watch !== null) navigator.geolocation.clearWatch(S.guide.watch);
+  clearInterval(liveTimer);
+}
+
+function stopGuide() {
+  stopWatch();
+  S.guide = null;
+  saveGuide();
+  keepScreenOn(false);
+  document.body.classList.remove('guiding');
+  $('#guide').hidden = true;
+  unfocusLine();
+  map.selectStop(null);
+  if (S.journey) map.showJourney(S.journey);
+  syncPad();
+  renderBand();
+}
+
+function onFix(p) {
+  const G = S.guide;
+  if (!G) return;
+  G.fix = { pos: [p.coords.longitude, p.coords.latitude], acc: p.coords.accuracy, t: Date.now() };
+  S.user = { lon: G.fix.pos[0], lat: G.fix.pos[1] };
+  map.ready.then(() => map.setUser(S.user.lon, S.user.lat));
+  // Le cap n'a de sens qu'en mouvement.
+  if (!(p.coords.speed > 0.8)) G.heading = null;
+  else if (p.coords.heading !== null && !Number.isNaN(p.coords.heading)) G.heading = p.coords.heading;
+  tickGuide();
+  followUser();
+}
+
+function followUser() {
+  const G = S.guide;
+  if (!G || !G.follow || !isFresh(G.fix, Date.now())) return;
+  const step = G.steps[G.i];
+  // Sans cap GPS (à l'arrêt), la carte regarde vers la suite du trajet.
+  let head = G.heading ?? null;
+  if (head === null && step.coords) {
+    const to = lookAhead(step.coords, G.fix.pos);
+    if (to && dist(to, G.fix.pos) > 15) head = bearing(G.fix.pos, to);
+  }
+  map.follow(G.fix.pos[0], G.fix.pos[1], { zoom: G.steps[G.i].type === 'ride' ? 15.2 : 16.6, bearing: head });
+}
+
+/** Montée concernée par l'étape en cours : celle-ci, ou la suivante quand on marche vers l'arrêt. */
+function boardOf(G) {
+  const s = G.steps[G.i], n = G.steps[G.i + 1];
+  return s.type === 'board' ? s : s.type === 'walk' && n && n.type === 'board' ? n : null;
+}
+
+function enterStep() {
+  const G = S.guide;
+  if (!G) return;
+  const s = G.steps[G.i];
+  const board = boardOf(G);
+  const line = (board || s).line;
+  if (S.line && (!line || S.line.id !== line.id)) unfocusLine();
+  if (line && line.id) focusLine(line.id, { fit: false });
+  map.selectStop(s.end ? { id: 'guide', lon: s.end[0], lat: s.end[1] } : null, s.line ? s.line.color : '#E0A800');
+  clearInterval(liveTimer);
+  if (board) {
+    refreshLive();
+    liveTimer = setInterval(refreshLive, S.api.demo ? 10000 : 30000);
+  }
+  if (isFresh(G.fix, Date.now())) followUser();
+  else if (s.coords && s.coords.length > 1) map.fit(s.coords, 16.4);
+  saveGuide();
+  renderBand();
+  tickGuide();
+}
+
+/** Heure réelle du véhicule à prendre. */
+async function refreshLive() {
+  const G = S.guide;
+  const b = G && boardOf(G);
+  if (!b || !b.stopId || document.hidden) return;
+  try {
+    const d = matchDeparture(b, await S.api.departures(b.stopId, b.line.id));
+    if (S.guide !== G || boardOf(G) !== b) return;
+    const atStop = G.steps[G.i] === b;
+    const now = Date.now();
+    const known = atStop ? G.delay : G.nextDelay;
+    // Le véhicule vient de partir : ne pas le confondre avec le suivant.
+    if (d && G.vehicle && d.journeyId !== G.vehicle && now > b.dep + known - 45000) return;
+    G.live = !!d;
+    if (!d) return;
+    G.vehicle = d.journeyId;
+    G.nextDelay = d.time - b.dep;
+    if (atStop) G.delay = G.nextDelay;
+    tickGuide();
+  } catch { /* on garde l'heure prévue */ }
+}
+
+function goStep(i, manual) {
+  const G = S.guide;
+  G.i = Math.max(0, Math.min(G.steps.length - 1, i));
+  const s = G.steps[G.i];
+  if (s.type === 'board') G.delay = G.nextDelay;
+  if (s.type !== 'board' && s.type !== 'ride') { G.nextDelay = 0; G.vehicle = ''; G.live = false; }
+  if (manual) G.holdUntil = Date.now() + 60000; // laisse la main avant de reprendre le suivi automatique
+  else buzz(150);
+  enterStep();
+}
+
+function tickGuide() {
+  const G = S.guide;
+  if (!G) return;
+  const now = Date.now();
+  if (now > G.holdUntil) {
+    const i = advance(G.steps, G.i, G.fix, now, G.delay);
+    if (i !== G.i) return goStep(i, false);
+  }
+  renderGuide(now);
+}
+
+const mmss = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s >= 3600 ? null : `${Math.floor(s / 60)}:${pad(s % 60)}`; };
+const metersText = (m) => (m >= 1000 ? [(m / 1000).toFixed(1).replace('.', ','), 'km'] : [String(Math.max(10, Math.round(m / 10) * 10)), 'm']);
+
+function lateText(delay) {
+  const m = Math.round(delay / 60000);
+  return m > 0 ? ` · retard ${m} min` : m < 0 ? ` · avance ${-m} min` : '';
+}
+
+function renderGuide(now) {
+  const G = S.guide;
+  const s = G.steps[G.i];
+  const st = stepStatus(s, G.fix, now, G.delay);
+  let icon = '', title = '', sub = '', big = '', unit = '', cls = '';
+  if (s.type === 'walk') {
+    icon = ICON.walk;
+    title = `${s.transfer ? 'Correspondance :' : 'Marche jusqu’à'} ${s.to}`;
+    if (st.meters !== null) [big, unit] = metersText(st.meters);
+    else [big, unit] = [String(Math.max(1, Math.round(s.duration / 60))), 'min'];
+    const b = boardOf(G);
+    if (b) {
+      const left = b.dep + G.nextDelay - now;
+      sub = `${MODE_NAME[b.line.mode]} ${b.line.code} ${left < 0 ? 'est parti' : left >= 3600000 ? `à ${clock(b.dep + G.nextDelay)}` : `dans ${Math.max(1, Math.round(left / 60000))} min`}${lateText(G.nextDelay)}`;
+    } else sub = `Arrivée vers ${clock(G.journey.arr + G.delay)}`;
+    if (G.i === 0 && s.dep - now > 120000) sub = `Pars ${[day(s.dep), 'à ' + clock(s.dep)].filter(Boolean).join(' ')} · ${sub}`;
+  } else if (s.type === 'board') {
+    title = s.direction ? `Monte direction ${s.direction}` : 'Monte à bord';
+    const t = mmss(st.wait);
+    [big, unit] = st.wait <= 0 ? ['0:00', ''] : [t || clock(s.dep + G.delay), ''];
+    sub = st.missed ? 'Raté ? Appuie sur Recalculer.' : `${s.from}${G.live ? lateText(G.delay) || ' · à l’heure' : ' · heure prévue'}`;
+  } else if (s.type === 'ride') {
+    title = `Descends à ${s.to}`;
+    if (st.left !== null) [big, unit] = [String(Math.max(1, st.left)), st.left > 1 ? 'arrêts' : 'arrêt'];
+    else [big, unit] = [String(Math.max(1, Math.round(st.eta / 60000))), 'min'];
+    sub = st.soon ? 'Prépare-toi, c’est le prochain !' : `Prochain : ${st.next || s.to}`;
+    if (st.soon) {
+      cls = 'soon';
+      if (G.warned !== G.i) { G.warned = G.i; buzz([250, 120, 250]); }
+    }
+  } else {
+    icon = ICON.flag;
+    title = 'Tu es arrivé !';
+    sub = s.to;
+  }
+  const el = $('#guide');
+  el.className = `guide ${s.type} ${cls}`;
+  el.style.setProperty('--lc', s.line ? s.line.color : 'var(--accent)');
+  el.style.setProperty('--lt', s.line ? s.line.textColor : 'var(--ink)');
+  const html = `${s.line ? `<span class="code ${String(s.line.code).length > 3 ? 'long' : ''}">${esc(s.line.code)}</span>` : `<span class="gi">${icon}</span>`}
+    <div class="gt"><h2>${esc(title)}</h2><p>${esc(sub)}</p></div>${big ? `<div class="gb"><b>${big}</b><small>${unit}</small></div>` : ''}`;
+  if (G.html !== html) { G.html = html; el.innerHTML = html; }
+  const eta = $('#guide-eta');
+  if (eta) {
+    const end = G.journey.arr + G.delay;
+    const left = Math.max(0, Math.round((end - now) / 60000));
+    const txt = s.type === 'done' ? 'Bonne journée !' : `${left < 60 ? `encore ${left} min` : `${Math.floor(left / 60)} h ${pad(left % 60)}`}${G.fix && isFresh(G.fix, now) ? '' : ' · sans GPS, suivi à l’heure'}`;
+    if (eta.textContent !== txt) eta.textContent = txt;
+    const h = s.type === 'done' ? 'Terminé' : `Arrivée ${clock(end)}`;
+    if ($('#guide-arr').textContent !== h) $('#guide-arr').textContent = h;
+  }
+}
+
+function renderGuideBand(head, body) {
+  const G = S.guide;
+  const keep = body.scrollTop;
+  const done = G.steps[G.i].type === 'done';
+  head.innerHTML = `<div class="title"><h1 id="guide-arr"></h1><div class="sub" id="guide-eta"></div></div><button class="stop-btn" id="guide-stop">${done ? 'Terminer' : 'Quitter'}</button>`;
+  const row = (s, i) => {
+    const [t, u] = s.type === 'walk' ? [s.transfer ? 'Correspondance à pied' : `Marche jusqu’à ${s.to}`, `${Math.max(1, Math.round(s.duration / 60))} min`]
+      : s.type === 'board' ? [`${s.direction ? 'Direction ' + s.direction : 'Monte à bord'}`, `${clock(s.dep)} · ${s.from}`]
+        : s.type === 'ride' ? [`Descends à ${s.to}`, `${clock(s.arr)}${s.stops ? ` · ${s.stops} arrêt${s.stops > 1 ? 's' : ''}` : ''}`]
+          : ['Arrivée', s.to];
+    return `<div class="gs ${i < G.i ? 'past' : i === G.i ? 'cur' : ''}" style="--lc:${s.line ? esc(s.line.color) : 'var(--muted)'}"><i></i><div><div class="s1">${s.type === 'board' ? badge(s.line, 'sm') + ' ' : ''}${esc(t)}</div><div class="s2">${esc(u)}</div></div></div>`;
+  };
+  body.innerHTML = `${done ? '' : `<div class="gnav"><button class="btn sq" id="g-prev" aria-label="Étape précédente" ${G.i ? '' : 'disabled'}>${ICON.back}</button>
+    <button class="btn primary grow" id="g-next">Étape suivante</button><button class="btn" id="g-redo">${ICON.redo}Recalculer</button></div>`}
+    <div class="gsteps">${G.steps.map(row).join('')}</div>`;
+  // Nouvelle étape : on la montre juste sous les boutons.
+  const cur = body.querySelector('.gs.cur'), nav = body.querySelector('.gnav');
+  if (G.shown !== G.i && cur && nav) body.scrollTop = cur.offsetTop - nav.offsetHeight - 2;
+  else body.scrollTop = keep;
+  G.shown = G.i;
+}
+
+async function recalc() {
+  const G = S.guide;
+  const dest = G.journey.dest;
+  const s = G.steps[G.i];
+  const fresh = isFresh(G.fix, Date.now());
+  const at = fresh ? G.fix.pos : s.type === 'ride' || s.type === 'walk' ? (s.coords[0] || s.end) : s.end;
+  if (!dest || !at) return toast('Recalcul impossible ici.');
+  toast('Recalcul en cours…');
+  try {
+    const [j] = await S.api.journeys({ name: 'Ma position', lon: at[0], lat: at[1] }, dest);
+    if (S.guide !== G) return;
+    if (!j) return toast('Aucun autre itinéraire trouvé.');
+    startGuide({ ...j, dest });
+    toast('Nouvel itinéraire prêt.');
+  } catch (e) { fail(e); }
+}
+
+/** Reprend un guidage interrompu (appli fermée par le téléphone). */
+function resumeGuide() {
+  try {
+    const g = JSON.parse(store.get('guide') || 'null');
+    if (!g || g.demo !== S.api.demo || g.journey.arr < Date.now() - 600000) return false;
+    startGuide(g.journey, g.i);
+    toast('Itinéraire repris.');
+    return true;
+  } catch { return false; }
+}
+
 /* ---------- Panneaux ---------- */
 
 function openPanel(id) {
   closeSearch();
   document.querySelectorAll('.panel').forEach((p) => { p.hidden = p.id !== id; });
-  if (!history.state || history.state.panel !== id) history.pushState({ panel: id }, '');
+  if (history.state && history.state.panel) history.replaceState({ panel: id }, '');
+  else history.pushState({ panel: id }, '');
+  if (id === 'tuto') tutorial.show();
   if (id === 'settings') {
     $('#key').value = store.get('key');
-    $('#welcome').hidden = prim.hasKey();
     $('#demo-btn').textContent = S.api.demo ? 'Quitter la démo' : 'Lancer la démo (données fictives)';
   }
   if (id === 'route') {
+    if (S.when.mode !== 'now' && S.when.at < Date.now() - 60000) S.when.mode = 'now';
+    renderWhen();
+    if (S.route.from && S.route.to) return computeRoute();
     if (!S.route.from && S.user) { S.route.from = { name: 'Ma position', ...S.user }; $('#from').value = 'Ma position'; }
     const which = S.route.from ? 'to' : 'from';
     setTimeout(() => $('#' + which).focus(), 60);
@@ -544,6 +871,7 @@ function closePanels() {
 }
 
 async function setDemo(on) {
+  if (S.guide) stopGuide();
   S.api = on ? demo : prim;
   store.set('demo', on ? '1' : '');
   S.route = { from: null, to: null, active: 'from' };
@@ -576,13 +904,27 @@ function bind() {
   $('#settings-btn').addEventListener('click', () => openPanel('settings'));
   document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closePanels));
   window.addEventListener('popstate', () => document.querySelectorAll('.panel').forEach((p) => { p.hidden = true; }));
-  $('#locate').addEventListener('click', aroundMe);
+  $('#locate').addEventListener('click', () => {
+    if (!S.guide) return aroundMe();
+    S.guide.follow = true;
+    if (isFresh(S.guide.fix, Date.now())) followUser(); else toast('Position GPS indisponible pour le moment.');
+  });
+  $('#when-seg').addEventListener('click', (e) => { const b = e.target.closest('[data-when]'); if (b) setWhen(b.dataset.when); });
+  $('#when-date').addEventListener('change', onWhenInput);
+  $('#when-time').addEventListener('change', onWhenInput);
+  $('#tuto-btn').addEventListener('click', () => openPanel('tuto'));
   $('#band-handle').addEventListener('click', () => document.body.classList.toggle('band-open'));
 
   $('#band').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.id === 'band-close') {
+    if (b.id === 'go-btn') startGuide(S.journey);
+    else if (b.id === 'guide-stop') stopGuide();
+    else if (b.id === 'g-next') goStep(S.guide.i + 1, true);
+    else if (b.id === 'g-prev') goStep(S.guide.i - 1, true);
+    else if (b.id === 'g-redo') recalc();
+    else if (b.id === 'tuto-chip') openPanel('tuto');
+    else if (b.id === 'band-close') {
       // Depuis un arrêt choisi sur une ligne, on revient à la ligne ; sinon à l'accueil.
       if (S.stop && S.filterLine && S.line) {
         S.stop = null; S.filterLine = null; S.deps = [];
@@ -656,22 +998,42 @@ function bind() {
   });
 }
 
+/** Zone libre de la carte : entre le haut (recherche ou consigne) et le bandeau. */
+function syncPad() {
+  const top = $(S.guide ? '#guide' : '#top').getBoundingClientRect();
+  map.setPadding(top.bottom + 24, $('#band').getBoundingClientRect().height + 24);
+}
+
+const tutorial = setupTutorial($('#tuto'), {
+  store,
+  check: (k) => prim.check(k),
+  paste: async () => (onPhone ? (await Native.paste()).text : navigator.clipboard.readText()),
+  async save(k) {
+    store.set('key', k);
+    prim.setKey(k);
+    if (S.api.demo) await setDemo(false);
+    renderBand();
+  },
+  close: closePanels,
+  demo: async () => { closePanels(); await setDemo(true); },
+  near: () => { closePanels(); aroundMe(); },
+});
+
 async function start() {
   fixInsets();
   S.theme = resolveTheme();
   document.documentElement.dataset.theme = S.theme;
   prim.setKey(store.get('key'));
   map = new MapView($('#map'), S.theme, {
+    onDrag: () => { if (S.guide) S.guide.follow = false; },
     onStop: (id) => {
       if (!S.line) return;
       const s = S.line.stops.find((x) => x.id === id);
       if (s) selectStop({ id: s.id, name: s.name, lon: s.lon, lat: s.lat }, { lineId: S.line.id, fly: false });
     },
   });
-  const band = $('#band');
-  const setPad = () => map.setPadding($('#top').getBoundingClientRect().bottom + 24, band.getBoundingClientRect().height + 24);
-  setPad();
-  addEventListener('resize', setPad);
+  syncPad();
+  addEventListener('resize', syncPad);
   bind();
   applyTheme();
   renderBand();
@@ -679,7 +1041,8 @@ async function start() {
   window.__busy = { S, map };
   const params = new URLSearchParams(location.search);
   if (params.has('demo') || store.get('demo') === '1') await setDemo(true);
-  else if (!prim.hasKey()) openPanel('settings');
+  else if (!prim.hasKey() && store.get('tuto') !== 'vu') openPanel('tuto');
+  resumeGuide();
 }
 
 start();
