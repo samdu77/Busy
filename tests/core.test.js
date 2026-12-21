@@ -6,6 +6,8 @@ import { parseSiri, parseJourneys, parsePtObjects, parseLineStops, parseDepartur
 import { buildSteps, status, advance, matchDeparture, lookAhead } from '../src/lib/guide.js';
 import { demo } from '../src/api/demo.js';
 import { prim } from '../src/api/prim.js';
+import { SOUNDS, render } from '../src/lib/sound.js';
+import { Sheet } from '../src/sheet.js';
 
 // Ligne en Y : tronc A→B puis deux branches B→C et B→D.
 const trunk = [[2.30, 48.85], [2.32, 48.85], [2.34, 48.85]];
@@ -409,4 +411,61 @@ test('véhicules : horaires demandés à quelques arrêts seulement', () => {
   assert.ok(dist(v.pose(NOW).pos, [lonOf(t0, NOW), 48.85]) < 250, 'bien placé entre deux arrêts interrogés');
   const stops = v.knots.map((k) => k.stop.name);
   assert.ok(stops.includes('Arrêt F') && stops.includes('Arrêt G'), 'marque aussi les arrêts non interrogés');
+});
+
+test('véhicules : entre quels arrêts de la liste', () => {
+  const t0 = NOW - 330_000;
+  const [v] = estimateVehicles(lineModel(), ratpFeed([t0], NOW), NOW, 'bus');
+  for (let t = NOW; t < NOW + 200_000; t += 7000) {
+    const w = v.between(t);
+    const at = w.from.lon + (w.to.lon - w.from.lon) * w.part;
+    assert.ok(w.part >= 0 && w.part <= 1 && w.to.lon > w.from.lon);
+    assert.ok(Math.abs(at - v.pose(t).pos[0]) < 0.0003, 'la liste et la carte disent la même chose');
+  }
+});
+
+test('sons : courts, propres, et d\'autant plus forts que le message compte', () => {
+  const force = {};
+  for (const name of Object.keys(SOUNDS)) {
+    const x = render(name, 44100);
+    let peak = 0, sum = 0;
+    for (const v of x) { assert.ok(Number.isFinite(v), name); peak = Math.max(peak, Math.abs(v)); }
+    for (let i = 0; i < 4410; i++) sum += (x[i] || 0) ** 2;
+    force[name] = Math.sqrt(sum / 4410);
+    assert.ok(Math.abs(peak - SOUNDS[name][1]) < 1e-6 && peak < 0.61, `${name} : crête ${peak}`);
+    assert.ok(Math.abs(x[x.length - 1]) < 1e-3, `${name} se termine en silence`);
+    assert.ok(x.length < 44100 * 1.5, `${name} est court`);
+  }
+  assert.ok(force.tap < force.main && force.main < force.step && force.tap < force.stop && force.step < force.soon * 1.5);
+});
+
+test('volet : suit le doigt, un cran par geste, laisse défiler la liste ouverte', () => {
+  const box = (o) => ({ style: {}, dataset: {}, classList: { add() {}, remove() {} }, addEventListener() {}, ...o });
+  const real = [globalThis.innerHeight, globalThis.addEventListener, globalThis.getComputedStyle];
+  Object.assign(globalThis, { innerHeight: 900, addEventListener() {}, getComputedStyle: () => ({ paddingBottom: '80px' }) });
+  try {
+    const list = {};
+    const body = box({ offsetTop: 70, scrollTop: 0, scrollHeight: 2000, clientHeight: 632, lastElementChild: { offsetTop: 0, offsetHeight: 2000 }, contains: (t) => t === list });
+    const snaps = [];
+    const s = new Sheet(box(), box(), body, { move() {}, settle() {}, snap: (n) => snaps.push(n) });
+    s.update(0);
+    assert.deepEqual(s.at, { mini: 70, low: 225, high: 702 });
+    const swipe = (y0, y1, ms, target) => { s.down(200, y0, 0, target); let took = false; for (let i = 1; i <= 10; i++) took = s.drag(200, y0 + ((y1 - y0) * i) / 10, (ms * i) / 10); s.up(ms + 5); return took; };
+    swipe(700, 640, 80);
+    assert.equal(s.snap, 'high', 'geste vif vers le haut');
+    assert.equal(swipe(600, 300, 200, list), false, 'la liste défile, le volet ne bouge pas');
+    assert.equal(s.h, 702);
+    body.scrollTop = 40;
+    assert.equal(swipe(300, 600, 200, list), false, 'on remonte d\'abord la liste');
+    body.scrollTop = 0;
+    swipe(250, 640, 150, list);
+    assert.equal(s.snap, 'low', 'un seul cran, même si le geste est très vif');
+    swipe(700, 880, 300);
+    assert.equal(s.snap, 'mini');
+    swipe(850, 838, 400);
+    assert.equal(s.snap, 'mini', 'petit geste lent : il revient');
+    assert.deepEqual(snaps, ['high', 'low', 'mini']);
+  } finally {
+    [globalThis.innerHeight, globalThis.addEventListener, globalThis.getComputedStyle] = real;
+  }
 });

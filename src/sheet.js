@@ -2,6 +2,7 @@
 // « mini » : l'en-tête seul ; « low » : quelques lignes ; « high » : grand ouvert, la liste défile.
 
 const SLOP = 6; // px parcourus avant de décider s'il s'agit d'un glissement
+const FLICK = 0.35; // px/ms : au-delà, le geste a de l'élan
 const OVER = 80; // px de réserve sous l'écran, visibles quand on tire trop haut
 const EASE = 'cubic-bezier(0.22, 0.9, 0.3, 1)';
 
@@ -114,12 +115,12 @@ export class Sheet {
     this.el.classList.remove('held');
     const [t0, y0] = g.track[0], [t1, y1] = g.track[g.track.length - 1];
     const v = t1 > t0 && t - t1 < 100 ? (y0 - y1) / (t1 - t0) : 0; // doigt immobile avant de se lever : pas d'élan
-    const aim = this.h + v * 220; // là où l'élan l'aurait porté
-    // Un geste vif passe au cran suivant, jamais deux d'un coup.
     const { names, at, h } = this;
     const below = names.filter((n) => at[n] <= h).pop() || names[0];
     const above = names.find((n) => at[n] >= h) || names[names.length - 1];
-    this.to(at[above] - aim < aim - at[below] ? above : below, { user: true, v });
+    // Un geste vif passe au cran suivant (jamais deux d'un coup), un geste lent au cran le plus proche.
+    const up = Math.abs(v) > FLICK ? v > 0 : at[above] - h < h - at[below];
+    this.to(up ? above : below, { user: true, v });
     return true;
   }
 
