@@ -190,9 +190,13 @@ test('mode démo : passages cohérents et véhicules en mouvement', async () => 
     assert.ok(calls.every((c) => c.time >= now - 1000), 'aucun passage dans le passé');
     const vs = estimateVehicles(model, calls, now, line.mode);
     assert.ok(vs.length >= 2, `${line.code} : ${vs.length} véhicules`);
-    const v = vs.find((x) => !x.atStop && x.eta > now + 30_000);
-    const a = v.pose(now), b = v.pose(now + 20_000);
-    assert.ok(dist(a.pos, b.pos) > 20, `${line.code} : le véhicule bouge`);
+    // Un véhicule peut être à l'arrêt pendant la fenêtre observée : il suffit que l'un d'eux avance.
+    const moves = (v) => { const a = v.pose(now), b = v.pose(now + 40_000); return a && b && dist(a.pos, b.pos) > 20; };
+    assert.ok(vs.some(moves), `${line.code} : le véhicule bouge`);
+    // Voitures d'une rame : espacées comme demandé, même au-delà du terminus.
+    const [front, back] = vs[0].poses(now, [300, -300]);
+    const gap = dist(front.pos, back.pos);
+    assert.ok(gap > 300 && gap < 603, `${line.code} : voitures espacées (${Math.round(gap)} m)`);
     const deps = await demo.departures(det.stops[3].id);
     assert.ok(deps.length >= 4 && deps[0].time <= deps[1].time);
   }

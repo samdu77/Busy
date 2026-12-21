@@ -1,3 +1,4 @@
+import '@fontsource-variable/figtree';
 import './styles.css';
 import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
@@ -22,6 +23,8 @@ const ICON = {
   close: '<svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   me: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
 };
+
+const WAVES = '<svg class="waves" viewBox="0 0 12 12" aria-label="Temps réel"><path d="M2 10a0 0 0 0 1 0 0M2 6a4 4 0 0 1 4 4M2 2a8 8 0 0 1 8 8"/></svg>';
 
 const S = {
   api: prim,
@@ -105,14 +108,34 @@ const MODE_NAME = { bus: 'Bus', tram: 'Tram', metro: 'Métro', rer: 'RER', train
 
 /* ---------- Compte à rebours ---------- */
 
+/** Texte principal et unité du compte à rebours. Le premier passage défile à la seconde. */
 function countdown(d, big, now) {
-  if (d.cancelled) return { text: 'Supprimé', cls: 'off' };
-  const s = Math.round((d.time - now) / 1000);
-  if (d.atStop && s < 60) return { text: 'À quai', cls: 'now' };
-  if (s >= 3600) return { text: clock(d.time), cls: '' };
-  if (big) return { text: `${Math.floor(Math.max(0, s) / 60)}:${pad(Math.max(0, s) % 60)}`, cls: s < 60 ? 'now' : '' };
-  if (s < 45) return { text: '< 1 min', cls: 'now' };
-  return { text: `${Math.round(s / 60)} min`, cls: '' };
+  if (d.cancelled) return { text: 'Supprimé', unit: '', cls: 'word' };
+  const s = Math.max(0, Math.round((d.time - now) / 1000));
+  if (d.atStop && s < 60) return { text: 'À quai', unit: '', cls: 'word now' };
+  if (s >= 3600) return { text: clock(d.time), unit: '', cls: 'word' };
+  if (big) return { text: `${Math.floor(s / 60)}:${pad(s % 60)}`, unit: '', cls: s < 60 ? 'now' : '' };
+  if (s < 45) return { text: '<1', unit: 'min', cls: 'now' };
+  return { text: `${Math.round(s / 60)}`, unit: 'min', cls: '' };
+}
+
+/** Passages suivants de la même ligne et direction : « puis 12, 19 min ». */
+function later(list, now) {
+  const next = list.filter((d) => !d.cancelled).slice(0, 2);
+  if (!next.length) return '';
+  const far = next.some((d) => d.time - now >= 3600000);
+  return 'puis ' + (far ? next.map((d) => clock(d.time)).join(', ') : next.map((d) => Math.max(1, Math.round((d.time - now) / 60000))).join(', ') + ' min');
+}
+
+/** Regroupe les passages par ligne et direction, dans l'ordre d'arrivée. */
+function groupDeps(deps) {
+  const groups = new Map();
+  deps.forEach((d, i) => {
+    const k = `${d.lineId}|${d.destName}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push({ d, i });
+  });
+  return [...groups.values()];
 }
 
 function tick() {
@@ -122,8 +145,9 @@ function tick() {
     const d = S.deps[+el.dataset.dep];
     if (!d) return;
     const c = countdown(d, el.dataset.big === '1', now);
-    const span = el.firstChild;
-    if (span.textContent !== c.text) span.textContent = c.text;
+    const [num, unit] = el.children;
+    if (num.textContent !== c.text) num.textContent = c.text;
+    if (unit.textContent !== c.unit) unit.textContent = c.unit;
     el.className = 'time ' + c.cls;
   });
   const j = document.querySelector('[data-trip]');
@@ -143,7 +167,21 @@ function status() {
   return live ? '<i class="dot live"></i>Temps réel' : '<i class="dot"></i>Horaires théoriques';
 }
 
+/** En-tête d'une ligne : tout le haut du bandeau prend sa couleur. */
+function lineHead(l, sub, closeBtn = '') {
+  tint(l);
+  return `<span class="code">${esc(l.code)}</span><div class="title"><h1>${esc(l.name || MODE_NAME[l.mode] + ' ' + l.code)}</h1><div class="sub">${sub}</div></div>${closeBtn}`;
+}
+
+function tint(l) {
+  const band = $('#band');
+  band.classList.toggle('tinted', !!l);
+  band.style.setProperty('--lc', l ? l.color : '');
+  band.style.setProperty('--lt', l ? l.textColor : '');
+}
+
 function renderBand() {
+  if (S.journey || S.stop || !S.line) tint(null);
   const head = $('#band-head');
   const body = $('#band-body');
   const closeBtn = `<button class="icon-btn" id="band-close" aria-label="Fermer">${ICON.close}</button>`;
@@ -166,26 +204,30 @@ function renderBand() {
     if (S.depsState === 'loading' && !S.deps.length) body.innerHTML = '<div class="spin"></div>';
     else if (!S.deps.length) body.innerHTML = `<div class="empty">${S.depsState === 'error' ? 'Horaires indisponibles pour le moment.' : 'Aucun passage prévu prochainement.'}</div>`;
     else {
-      const picked = S.deps.findIndex((d) => depKey(d) === S.pick);
-      body.innerHTML = S.deps.slice(0, 30).map((d, i) => {
-        const c = countdown(d, i === 0, now);
-        const sub = [d.note, d.platform && 'Voie ' + d.platform, !d.realtime && 'théorique'].filter(Boolean).join(' · ');
-        return `<button class="dep ${i === 0 ? 'first' : ''} ${i === Math.max(0, picked) && S.deps.length > 1 ? 'active' : ''}" data-row="${i}">
-          ${badge(d.line)}<div class="dest"><div class="d1">${esc(d.destName || d.line.name)}</div>${sub ? `<div class="d2">${esc(sub)}</div>` : ''}</div>
-          <div class="time ${c.cls}" data-dep="${i}" data-big="${i === 0 ? 1 : 0}"><span>${c.text}</span></div></button>`;
+      const groups = groupDeps(S.deps);
+      const picked = S.deps.find((d) => depKey(d) === S.pick) || S.deps[0];
+      body.innerHTML = groups.slice(0, 20).map((g, gi) => {
+        const { d, i } = g[0];
+        const c = countdown(d, gi === 0, now);
+        const on = groups.length > 1 && d.lineId === picked.lineId && d.destName === picked.destName;
+        const sub = [d.platform && 'Voie ' + d.platform, d.note, !d.realtime && 'théorique'].filter(Boolean).join(' · ');
+        const code = String(d.line.code);
+        return `<button class="dep ${on ? 'active' : ''}" data-row="${i}" style="--lc:${esc(d.line.color)};--lt:${esc(d.line.textColor)}">
+          <span class="code ${code.length > 3 ? 'long' : ''}">${esc(code)}</span>
+          <span class="dest"><span class="d1">${esc(d.destName || d.line.name)}</span>${sub ? `<span class="d2">${esc(sub)}</span>` : ''}</span>
+          <span class="when"><span class="time ${c.cls}" data-dep="${i}" data-big="${gi === 0 ? 1 : 0}"><b>${c.text}</b><small>${c.unit}</small></span>
+          <span class="next">${d.realtime && !d.cancelled ? WAVES : ''}${later(g.slice(1).map((x) => x.d), now)}</span></span></button>`;
       }).join('');
     }
   } else if (S.line) {
     const l = S.line;
-    head.innerHTML = `${badge(l)}<div class="title"><h1>${esc(l.name || MODE_NAME[l.mode] + ' ' + l.code)}</h1>
-      <div class="sub">${S.api.demo ? '<i class="dot demo"></i>Démo · ' : ''}${S.vehicles ? `${S.vehicles} véhicule${S.vehicles > 1 ? 's' : ''} en circulation · positions estimées` : 'Recherche des véhicules…'}</div></div>${closeBtn}`;
-    body.innerHTML = `<div class="hint">Choisis un arrêt pour voir les prochains passages.</div>
-      <div class="stop-list">${l.stops.map((s) => `<button class="stop-row" data-stop="${esc(s.id)}"><i style="border-color:${esc(l.color)}"></i>${esc(s.name)}</button>`).join('')}</div>`;
+    head.innerHTML = lineHead(l, `${S.api.demo ? 'Démo · ' : ''}${S.vehicles ? `${S.vehicles} véhicule${S.vehicles > 1 ? 's' : ''} · positions estimées` : 'Recherche des véhicules…'}`, closeBtn);
+    body.innerHTML = `<div class="stop-list" style="--lc:${esc(l.color)}">${l.stops.map((s) => `<button class="stop-row" data-stop="${esc(s.id)}"><i></i>${esc(s.name)}</button>`).join('')}</div>`;
   } else {
     const chips = S.api.demo
       ? DEMO_LINES.map((l) => `<button class="chip" data-line="${esc(l.id)}">${badge(l, 'sm')}${esc(l.name)}</button>`).join('')
       : S.nearby.map((s) => `<button class="chip" data-near="${esc(s.id)}">${ICON.pin}${esc(s.name)}</button>`).join('');
-    head.innerHTML = `<div class="title"><h1>Busy</h1><div class="sub">${S.api.demo ? '<i class="dot demo"></i>Démo · données fictives' : prim.hasKey() ? 'Bus, tram, métro, RER et trains d\'Île-de-France' : 'Clé PRIM requise pour les horaires'}</div></div>`;
+    head.innerHTML = `<div class="title home"><h1>On va où ?</h1><div class="sub">${S.api.demo ? '<i class="dot demo"></i>Démo · données fictives' : prim.hasKey() ? 'Bus, tram, métro, RER et trains d\'Île-de-France' : 'Clé PRIM requise pour les horaires'}</div></div>`;
     body.innerHTML = `<div class="hint">${S.api.demo ? 'Choisis une ligne de démonstration.' : 'Cherche un arrêt ou une ligne pour voir les prochains passages.'}</div>
       <div class="chips">${chips}<button class="chip" id="near-btn">${ICON.me}Autour de moi</button>${!S.api.demo && !prim.hasKey() ? '<button class="chip" id="demo-chip">Voir la démo</button>' : ''}</div>`;
   }
@@ -335,7 +377,7 @@ function selectLine(line) {
   map.showJourney(null);
   if (S.line && S.line.id !== line.id) unfocusLine();
   if (!S.line) {
-    $('#band-head').innerHTML = `${badge(line)}<div class="title"><h1>${esc(line.name || line.code)}</h1><div class="sub">Chargement de la ligne…</div></div>`;
+    $('#band-head').innerHTML = lineHead(line, 'Chargement de la ligne…');
     $('#band-body').innerHTML = '<div class="spin"></div>';
     focusLine(line.id, { fit: true });
   } else {

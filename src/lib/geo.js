@@ -240,6 +240,17 @@ export function pointAt(path, s) {
   };
 }
 
+/** Comme pointAt, mais prolonge le tracé en ligne droite au-delà de ses extrémités. */
+export function pointBeyond(path, s) {
+  const p = pointAt(path, s);
+  const total = path.cum[path.cum.length - 1];
+  const over = s > total ? s - total : s < 0 ? s : 0;
+  if (!over) return p;
+  const b = rad(p.bearing);
+  const pos = [p.pos[0] + (over * Math.sin(b)) / (rad(R) * Math.cos(rad(p.pos[1]))), p.pos[1] + (over * Math.cos(b)) / rad(R)];
+  return { pos, bearing: p.bearing, end: true };
+}
+
 /** Choisit `n` éléments bien répartis dans l'espace (échantillonnage du plus éloigné). */
 export function spread(items, n, getPt = (x) => x) {
   if (items.length <= n) return items.slice();

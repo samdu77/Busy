@@ -1,6 +1,6 @@
 // Estimation de la position des véhicules d'une ligne à partir des
 // prochains passages temps réel (IDFM ne publie pas la position GPS).
-import { buildGraph, nearestNode, shortestTree, pathThrough, pointAt, dist, norm, spread } from './geo.js';
+import { buildGraph, nearestNode, shortestTree, pathThrough, pointAt, pointBeyond, dist, norm, spread } from './geo.js';
 
 /** Vitesse commerciale moyenne (m/s), arrêts compris. */
 export const SPEED = { bus: 5.5, tram: 6, metro: 9, rer: 14, train: 16 };
@@ -136,6 +136,7 @@ export function estimateVehicles(model, calls, now, mode = 'bus') {
       if (v.knots.length > 1 && moving > 30) v.speed = Math.max(0.4 * run, Math.min(2.5 * run, (k1.s - k0.s) / moving));
     }
     v.pose = (t) => poseOf(v, t);
+    v.poses = (t, offsets) => posesOf(v, t, offsets);
     out.push(v);
   }
   // Une même rame vue deux fois (identifiants différents selon l'arrêt) : on dédoublonne.
@@ -222,4 +223,14 @@ function poseOf(v, t) {
   if (s === null) return null;
   const p = pointAt(v.path, s);
   return { pos: p.pos, bearing: p.bearing };
+}
+
+/** Points du tracé situés à `offsets` mètres devant (+) ou derrière (−) le centre du véhicule. */
+function posesOf(v, t, offsets) {
+  if (!v.path) {
+    const p = poseOf(v, t);
+    return p && offsets.map((o) => pointBeyond({ pts: [p.pos, [p.pos[0], p.pos[1] + 1e-5]], cum: [0, 1.11] }, o));
+  }
+  const s = abscissaAt(v, t);
+  return s === null ? null : offsets.map((o) => pointBeyond(v.path, s + o));
 }

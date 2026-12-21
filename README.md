@@ -5,7 +5,7 @@ Appli Android des horaires de bus, tram, métro, RER et trains d'Île-de-France.
 - Carte sobre en niveaux de gris (thème sombre ou clair).
 - Barre de recherche en haut (arrêts, gares, lignes) et bouton **Itinéraire** (point A → point B).
 - Bandeau en bas avec les prochains passages et un compte à rebours.
-- La ligne regardée s'affiche en relief sur la carte, avec des modèles 3D low-poly (bus, tram, métro, RER, train) qui se déplacent le long du tracé.
+- La ligne regardée s’affiche en vrai volume sur la carte (bâtiments en 3D), avec des véhicules articulés qui épousent les courbes, vitres et phares allumés en thème sombre.
 
 ## Installer l'APK
 
