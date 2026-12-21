@@ -5,10 +5,12 @@ import { StatusBar, Style } from '@capacitor/status-bar';
 import { MapView } from './map/mapview.js';
 import { prim, KeyError } from './api/prim.js';
 import { demo } from './api/demo.js';
-import { buildLineModel, Fleet } from './lib/vehicles.js';
+import { buildLineModel, Fleet, sideOf } from './lib/vehicles.js';
 import { shortestTree, dist, bearing } from './lib/geo.js';
 import { buildSteps, status as stepStatus, advance, matchDeparture, isFresh, lookAhead } from './lib/guide.js';
 import { setupTutorial } from './tutorial.js';
+import { Sheet } from './sheet.js';
+import { fx } from './feedback.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -34,12 +36,13 @@ const ICON = {
   back: '<svg class="ico" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
   flag: '<svg class="ico" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></svg>',
   close: '<svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  past: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
   me: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
 };
 
 const WAVES = '<svg class="waves" viewBox="0 0 12 12" aria-label="Temps réel"><path d="M2 10a0 0 0 0 1 0 0M2 6a4 4 0 0 1 4 4M2 2a8 8 0 0 1 8 8"/></svg>';
 
-// Petites fonctions Android : garder l'écran allumé, lire le presse-papiers.
+// Petites fonctions Android : écran allumé, presse-papiers, vibrations, bouton Retour.
 const Native = registerPlugin('BusyNative');
 const onPhone = Capacitor.isNativePlatform();
 
@@ -50,6 +53,7 @@ const S = {
   stop: null, // arrêt affiché dans le bandeau
   filterLine: null, // ne montrer que cette ligne à l'arrêt
   line: null, // ligne affichée en 3D
+  opening: null, // ligne choisie, en cours de chargement
   lineToken: 0,
   deps: [],
   depsState: 'idle',
@@ -59,10 +63,13 @@ const S = {
   guide: null, // guidage en cours
   user: null,
   nearby: [],
+  recents: [], // dernières lignes et derniers arrêts cherchés
+  shown: '', // vue affichée dans le volet
   route: { from: null, to: null, active: 'from' },
   when: { mode: 'now', at: 0 },
 };
 let map;
+let sheet;
 let depTimer = 0;
 let vehTimer = 0;
 let toastTimer = 0;
@@ -77,11 +84,21 @@ function resolveTheme() {
 function applyTheme() {
   S.theme = resolveTheme();
   document.documentElement.dataset.theme = S.theme;
-  document.querySelectorAll('[data-theme-pref]').forEach((b) => b.classList.toggle('on', b.dataset.themePref === S.themePref));
+  pickSeg($('#theme-seg'), (b) => b.dataset.themePref === S.themePref);
   if (map) map.ready.then(() => map.setTheme(S.theme));
   if (onPhone) {
     StatusBar.setStyle({ style: S.theme === 'dark' ? Style.Dark : Style.Light }).catch(() => {});
   }
+}
+
+/** Sélecteur à trois choix : la pastille jaune glisse jusqu'au bouton choisi. */
+function pickSeg(seg, chosen) {
+  [...seg.children].forEach((b, i) => {
+    const on = chosen(b);
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on);
+    if (on) seg.style.setProperty('--i', i);
+  });
 }
 
 function fixInsets() {
@@ -98,12 +115,16 @@ function fixInsets() {
   }
 }
 
-function toast(msg, ms = 3200) {
+function toast(msg, { bad = false } = {}) {
   const t = $('#toast');
+  t.hidden = true; // relance l'animation
   t.textContent = msg;
+  t.classList.toggle('bad', bad);
+  void t.offsetWidth;
   t.hidden = false;
+  if (bad) fx.play('error');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 1800 + msg.length * 45);
 }
 
 let keyToastAt = 0;
@@ -112,10 +133,10 @@ function fail(e) {
     // Message discret, une fois par minute au plus, sans ouvrir les réglages.
     if (Date.now() - keyToastAt < 60000) return;
     keyToastAt = Date.now();
-    toast(prim.hasKey() ? 'Clé PRIM refusée par le serveur.' : 'Ajoute ta clé dans les réglages pour voir les horaires.');
+    toast(prim.hasKey() ? 'Clé PRIM refusée par le serveur.' : 'Ajoute ta clé dans les réglages pour voir les horaires.', { bad: true });
   } else {
     console.warn(e);
-    toast('Données indisponibles pour le moment.');
+    toast('Données indisponibles pour le moment.', { bad: true });
   }
 }
 
@@ -146,11 +167,13 @@ function later(list, now) {
   return 'puis ' + (far ? next.map((d) => clock(d.time)).join(', ') : next.map((d) => Math.max(1, Math.round((d.time - now) / 60000))).join(', ') + ' min');
 }
 
+const rowKey = (d) => `${d.lineId}|${d.destName}`;
+
 /** Regroupe les passages par ligne et direction, dans l'ordre d'arrivée. */
 function groupDeps(deps) {
   const groups = new Map();
   deps.forEach((d, i) => {
-    const k = `${d.lineId}|${d.destName}`;
+    const k = rowKey(d);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push({ d, i });
   });
@@ -176,24 +199,45 @@ function tick() {
     const meta = s >= 3600 ? ['départ', day(S.journey.dep)].filter(Boolean).join(' ') : 'avant le départ';
     if (j.nextElementSibling.textContent !== meta) j.nextElementSibling.textContent = meta;
   }
-  if (S.line) countVehicles();
+  document.querySelectorAll('[data-in]').forEach((el) => {
+    const t = leaves(+el.dataset.in, now);
+    if (el.textContent !== t) el.textContent = t;
+  });
+  if (S.line) { countVehicles(); placeVehicles(now); }
   if (S.guide) tickGuide();
+}
+
+/** « Départ dans 5 min », « Départ demain à 08:12 »… */
+function leaves(t, now) {
+  const s = (t - now) / 1000;
+  if (s < -30) return 'Déjà parti';
+  if (s < 60) return 'Départ maintenant';
+  if (s < 3600) return `Départ dans ${Math.round(s / 60)} min`;
+  return `Départ ${[day(t), 'à ' + clock(t)].filter(Boolean).join(' ')}`;
 }
 
 /* ---------- Bandeau du bas ---------- */
 
 function status() {
-  if (S.api.demo) return '<i class="dot demo"></i>Démo · données fictives';
-  if (S.depsState === 'loading') return '<i class="dot"></i>Chargement…';
-  if (S.depsState === 'error') return '<i class="dot"></i>Indisponible';
-  const live = S.deps.some((d) => d.realtime);
-  return live ? '<i class="dot live"></i>Temps réel' : '<i class="dot"></i>Horaires théoriques';
+  if (S.api.demo) return ['demo', 'Démo'];
+  if (S.depsState === 'loading') return ['', 'Chargement…'];
+  if (S.depsState === 'error') return ['', 'Indisponible'];
+  return S.deps.some((d) => d.realtime) ? ['live', 'Temps réel'] : ['', 'Horaires théoriques'];
+}
+
+const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
+
+function lineStatus() {
+  if (!S.line) return 'Chargement de la ligne…';
+  const text = S.vehicles ? `${plural(S.vehicles, 'véhicule')} · positions estimées`
+    : { ok: 'Aucun véhicule en ligne', error: 'Positions indisponibles' }[S.line.state] || 'Recherche des véhicules…';
+  return (S.api.demo ? 'Démo · ' : '') + text;
 }
 
 /** En-tête d'une ligne : tout le haut du bandeau prend sa couleur. */
 function lineHead(l, sub, closeBtn = '') {
   tint(l);
-  return `<span class="code">${esc(l.code)}</span><div class="title"><h1>${esc(l.name || MODE_NAME[l.mode] + ' ' + l.code)}</h1><div class="sub">${sub}</div></div>${closeBtn}`;
+  return `<span class="code">${esc(l.code)}</span><div class="title"><h1>${esc(l.name || MODE_NAME[l.mode] + ' ' + l.code)}</h1><div class="sub"><span>${sub}</span></div></div>${closeBtn}`;
 }
 
 function tint(l) {
@@ -203,68 +247,166 @@ function tint(l) {
   band.style.setProperty('--lt', l ? l.textColor : '');
 }
 
+let headHtml = '';
+let bodyHtml = '';
+let pressed = false; // un doigt est posé sur le volet
+let late = false; // mise à jour retenue jusqu'à ce qu'il se lève
+
+/** Ne touche à la page que si le contenu a changé, et jamais sous le doigt : aucun appui perdu. */
+function fill(head, body) {
+  if (pressed && viewKey() === S.shown) { late = true; return; }
+  if (head !== headHtml) $('#band-head').innerHTML = headHtml = head;
+  if (body !== bodyHtml) $('#band-body').innerHTML = bodyHtml = body;
+}
+
+/** Vue affichée, puis son état (« # »). */
+function viewKey() {
+  if (S.guide) return 'guide';
+  if (S.journey) return `journey:${S.journey.dep}`;
+  if (S.stop) return `stop:${S.stop.id}|${S.filterLine || ''}#${S.depsState === 'loading' && !S.deps.length ? 'wait' : ''}`;
+  if (S.line || S.opening) return `line:${(S.line || S.opening).id}#${S.line ? '' : 'wait'}`;
+  return 'home';
+}
+
 function renderBand() {
-  if (S.journey || S.stop || !S.line) tint(null);
-  const head = $('#band-head');
+  tint(S.journey || S.stop || S.guide ? null : S.line || S.opening);
   const body = $('#band-body');
-  const closeBtn = `<button class="icon-btn" id="band-close" aria-label="Fermer">${ICON.close}</button>`;
+  const keep = body.scrollTop;
+  const closeBtn = `<button class="icon-btn" id="band-close" data-fx="close" aria-label="Fermer">${ICON.close}</button>`;
   const now = Date.now();
 
-  if (S.guide) {
-    renderGuideBand(head, body);
-  } else if (S.journey) {
-    const j = S.journey;
-    const first = j.sections[0], last = j.sections[j.sections.length - 1];
-    head.innerHTML = `<div class="title"><h1>${esc(first.from || 'Départ')} → ${esc(last.to || 'Arrivée')}</h1>
-      <div class="sub">${day(j.dep) ? day(j.dep) + ' · ' : ''}${clock(j.dep)} – ${clock(j.arr)} · ${Math.round(j.duration / 60)} min${j.transfers ? ` · ${j.transfers} corresp.` : ''}</div></div>${closeBtn}`;
-    body.innerHTML = `<div class="trip-hero"><div class="big" data-trip></div><div class="meta"></div><button class="go" id="go-btn">${ICON.go}Commencer</button></div>
-      <div class="legs">${legs(j)}</div>
-      ${j.sections.map((s) => s.kind === 'wait' ? '' : `<div class="step"><div class="rail" style="${s.kind === 'pt' ? `background:${esc(s.line.color)};opacity:1` : ''}"></div><div>
-        <div class="s1">${s.kind === 'pt' ? `${badge(s.line, 'sm')} ${esc(s.direction ? 'vers ' + s.direction : s.line.name)}` : (s.transfer ? 'Correspondance à pied' : 'Marche')}</div>
-        <div class="s2">${clock(s.dep)} ${esc(s.from)} → ${clock(s.arr)} ${esc(s.to)}${s.kind === 'pt' && s.stops ? ` · ${s.stops} arrêt${s.stops > 1 ? 's' : ''}` : ` · ${Math.max(1, Math.round(s.duration / 60))} min`}</div></div></div>`).join('')}`;
-  } else if (S.stop) {
-    S.deps = S.deps.filter((d) => d.time >= now - 15000);
-    const only = S.filterLine && S.line ? ` · ${MODE_NAME[S.line.mode]} ${esc(S.line.code)}` : '';
-    head.innerHTML = `<div class="title"><h1>${esc(S.stop.name)}</h1><div class="sub">${status()}${only}${S.vehicles ? ` · ${S.vehicles} véhicule${S.vehicles > 1 ? 's' : ''} en ligne` : ''}</div></div>${closeBtn}`;
-    if (S.depsState === 'loading' && !S.deps.length) body.innerHTML = '<div class="spin"></div>';
-    else if (!S.deps.length) body.innerHTML = `<div class="empty">${S.depsState === 'error' ? 'Horaires indisponibles pour le moment.' : 'Aucun passage prévu prochainement.'}</div>`;
-    else {
-      const groups = groupDeps(S.deps);
-      const picked = S.deps.find((d) => depKey(d) === S.pick) || S.deps[0];
-      body.innerHTML = groups.slice(0, 20).map((g, gi) => {
-        const { d, i } = g[0];
-        const c = countdown(d, gi === 0, now);
-        const on = groups.length > 1 && d.lineId === picked.lineId && d.destName === picked.destName;
-        const sub = [d.platform && 'Voie ' + d.platform, d.note, !d.realtime && 'théorique'].filter(Boolean).join(' · ');
-        const code = String(d.line.code);
-        return `<button class="dep ${on ? 'active' : ''}" data-row="${i}" style="--lc:${esc(d.line.color)};--lt:${esc(d.line.textColor)}">
-          <span class="code ${code.length > 3 ? 'long' : ''}">${esc(code)}</span>
-          <span class="dest"><span class="d1">${esc(d.destName || d.line.name)}</span>${sub ? `<span class="d2">${esc(sub)}</span>` : ''}</span>
-          <span class="when"><span class="time ${c.cls}" data-dep="${i}" data-big="${gi === 0 ? 1 : 0}"><b>${c.text}</b><small>${c.unit}</small></span>
-          <span class="next">${d.realtime && !d.cancelled ? WAVES : ''}${later(g.slice(1).map((x) => x.d), now)}</span></span></button>`;
-      }).join('');
-    }
-  } else if (S.line) {
-    const l = S.line;
-    head.innerHTML = lineHead(l, `${S.api.demo ? 'Démo · ' : ''}${S.vehicles ? `${S.vehicles} véhicule${S.vehicles > 1 ? 's' : ''} · positions estimées` : 'Recherche des véhicules…'}`, closeBtn);
-    body.innerHTML = `<div class="stop-list" style="--lc:${esc(l.color)}">${l.stops.map((s) => `<button class="stop-row" data-stop="${esc(s.id)}"><i></i>${esc(s.name)}</button>`).join('')}</div>`;
-  } else {
-    const chips = S.api.demo
-      ? DEMO_LINES.map((l) => `<button class="chip" data-line="${esc(l.id)}">${badge(l, 'sm')}${esc(l.name)}</button>`).join('')
-      : S.nearby.map((s) => `<button class="chip" data-near="${esc(s.id)}">${ICON.pin}${esc(s.name)}</button>`).join('');
-    head.innerHTML = `<div class="title home"><h1>On va où ?</h1><div class="sub">${S.api.demo ? '<i class="dot demo"></i>Démo · données fictives' : prim.hasKey() ? 'Bus, tram, métro, RER et trains d\'Île-de-France' : 'Clé PRIM requise pour les horaires'}</div></div>`;
-    body.innerHTML = `<div class="hint">${S.api.demo ? 'Choisis une ligne de démonstration.' : 'Cherche un arrêt ou une ligne pour voir les prochains passages.'}</div>
-      <div class="chips">${!S.api.demo && !prim.hasKey() ? '<button class="chip hot" id="tuto-chip">Ajouter ma clé</button>' : ''}${chips}<button class="chip" id="near-btn">${ICON.me}Autour de moi</button>${!S.api.demo && !prim.hasKey() ? '<button class="chip" id="demo-chip">Voir la démo</button>' : ''}</div>`;
-  }
+  if (S.guide) renderGuideBand(body);
+  else if (S.journey) fill(...journeyView(S.journey, closeBtn));
+  else if (S.stop) fill(...stopView(now, closeBtn));
+  else if (S.line || S.opening) {
+    const l = S.line || S.opening;
+    fill(lineHead(l, lineStatus(), closeBtn), S.line
+      ? `<div class="stop-list" style="--lc:${esc(l.color)};--lt:${esc(l.textColor)}">${l.stops.map((s) => `<button class="stop-row" data-stop="${esc(s.id)}" data-fx="stop"><i></i><span>${esc(s.name)}</span></button>`).join('')}<div id="vehs" aria-hidden="true"></div></div>`
+      : '<div class="sk-stop"><div class="sk"></div><div class="sk"></div></div>'.repeat(8));
+  } else fill(...homeView());
   tick();
+
+  const view = viewKey();
+  if (view !== S.shown) {
+    const moved = view.split('#')[0] !== S.shown.split('#')[0];
+    S.shown = view;
+    if (moved && !S.guide) body.scrollTop = 0;
+    body.classList.remove('enter');
+    void body.offsetWidth;
+    body.classList.add('enter');
+    clearTimeout(enterTimer);
+    enterTimer = setTimeout(() => body.classList.remove('enter'), 520);
+    if (moved) sheet.to('low');
+  } else if (!S.guide) body.scrollTop = keep;
+  sheet.update();
+  syncPad();
+  syncBack();
+}
+let enterTimer = 0;
+
+function homeView() {
+  const key = prim.hasKey();
+  const recents = S.nearby.length ? S.nearby.map((s) => ({ ...s, kind: 'stop' })) : S.recents.slice(0, 4);
+  const chips = S.api.demo
+    ? DEMO_LINES.map((l) => `<button class="chip" data-line="${esc(l.id)}" data-fx="${l.mode}">${badge(l, 'sm')}${esc(l.name)}</button>`)
+    : [
+      key ? '' : '<button class="chip hot" id="tuto-chip">Ajouter ma clé</button>',
+      `<button class="chip ${key ? 'hot' : ''}" id="near-btn">${ICON.me}Autour de moi</button>`,
+      key ? '' : '<button class="chip" id="demo-chip">Voir la démo</button>',
+      ...recents.map((r) => (r.kind === 'line'
+        ? `<button class="chip" data-again="${esc(r.id)}" data-fx="${esc(r.mode)}">${badge(r, 'sm')}${esc(r.name || MODE_NAME[r.mode])}</button>`
+        : `<button class="chip" data-again="${esc(r.id)}" data-fx="stop">${ICON.pin}${esc(r.name)}</button>`)),
+    ];
+  const sub = S.api.demo ? 'Lignes et horaires fictifs. Choisis une ligne.' : key ? 'Cherche une ligne ou un arrêt, ou regarde autour de toi.' : 'Ajoute ta clé gratuite pour voir les vrais horaires.';
+  return ['<div class="title home"><h1>On va où ?</h1></div>', `<p class="hint">${sub}</p><div class="chips">${chips.join('')}</div>`];
+}
+
+function stopView(now, closeBtn) {
+  S.deps = S.deps.filter((d) => d.time >= now - 15000);
+  const [dot, state] = status();
+  const sub = [state, S.filterLine && S.line && `${MODE_NAME[S.line.mode]} ${S.line.code}`, S.vehicles && `${plural(S.vehicles, 'véhicule')} en ligne`].filter(Boolean).join(' · ');
+  const head = `<div class="title"><h1>${esc(S.stop.name)}</h1><div class="sub"><i class="dot ${dot}"></i><span>${esc(sub)}</span></div></div>${closeBtn}`;
+  if (S.depsState === 'loading' && !S.deps.length) return [head, '<div class="sk-dep"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>'.repeat(3)];
+  if (!S.deps.length) return [head, `<div class="empty">${S.depsState === 'error' ? 'Horaires indisponibles pour le moment.<br><button class="btn" id="retry">Réessayer</button>' : 'Aucun passage prévu prochainement.'}</div>`];
+  const groups = groupDeps(S.deps);
+  const picked = S.deps.find((d) => depKey(d) === S.pick) || S.deps[0];
+  return [head, groups.slice(0, 20).map((g, gi) => {
+    const { d, i } = g[0];
+    const on = groups.length > 1 && d.lineId === picked.lineId && d.destName === picked.destName;
+    const note = [d.platform && 'Voie ' + d.platform, d.note, !d.realtime && 'théorique'].filter(Boolean).join(' · ');
+    const code = String(d.line.code);
+    const known = S.line && S.line.id === d.lineId;
+    return `<button class="dep ${on ? 'active' : ''}" data-row="${esc(rowKey(d))}" data-fx="${known ? 'tap' : esc(d.line.mode)}" style="--lc:${esc(d.line.color)};--lt:${esc(d.line.textColor)}">
+      <span class="code ${code.length > 3 ? 'long' : ''}">${esc(code)}</span>
+      <span class="dest"><span class="d1">${esc(d.destName || d.line.name)}</span>${note ? `<span class="d2">${esc(note)}</span>` : ''}</span>
+      <span class="when"><span class="time" data-dep="${i}" data-big="${gi === 0 ? 1 : 0}"><b></b><small></small></span>
+      <span class="next">${d.realtime && !d.cancelled ? WAVES : ''}${later(g.slice(1).map((x) => x.d), now)}</span></span></button>`;
+  }).join('')];
+}
+
+/** Place des véhicules le long de la liste des arrêts, chacun du côté où il roule. */
+function placeVehicles(now) {
+  const box = $('#vehs');
+  if (!box) return;
+  const { line } = S;
+  line.rows ||= new Map(line.stops.map((s, i) => [s, i]));
+  const left = new Set([...box.children]);
+  for (const v of line.fleet.visible(now)) {
+    const w = v.between(now);
+    const a = w && line.rows.get(w.from.area), b = w && line.rows.get(w.to.area);
+    if (a === undefined || b === undefined || a === b) continue;
+    const way = Math.sign(b - a);
+    // Arrêts éloignés dans la liste (branches) : on se place juste avant le prochain.
+    const y = Math.abs(b - a) === 1 ? a + way * w.part : b - way * (1 - w.part);
+    let el = [...box.children].find((x) => x.dataset.id === v.id);
+    if (!el) {
+      el = document.createElement('i');
+      el.className = 'veh';
+      el.dataset.id = v.id;
+      box.append(el);
+    }
+    left.delete(el);
+    el.style.setProperty('--y', y.toFixed(3));
+    el.style.translate = `${-way * sideOf(line.mode) * 15}px 0`;
+    el.style.rotate = way > 0 ? '180deg' : '0deg';
+  }
+  for (const el of left) el.remove();
 }
 
 const depKey = (d) => d.journeyId || `${d.lineId}|${d.destName}|${d.time}`;
 
-function legs(j) {
-  return j.sections.filter((s) => s.kind !== 'wait').map((s) =>
-    s.kind === 'pt' ? badge(s.line, 'sm') : `<span class="walk">${ICON.walk}${Math.max(1, Math.round(s.duration / 60))}</span>`,
-  ).join('<span class="sep">›</span>');
+/** Sections à montrer : sans les attentes ni les pas de quelques mètres sur place. */
+const sections = (j) => j.sections.filter((s) => s.kind === 'pt' || (s.kind === 'walk' && s.duration >= 30 && !(s.from === s.to && s.duration < 90)));
+const minutes = (s) => Math.max(1, Math.round(s / 60));
+const lasting = (s) => { const m = minutes(s); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${pad(m % 60)}`; };
+
+/** Le trajet en une barre : chaque tronçon a la longueur de sa durée. */
+function bar(j) {
+  return `<span class="bar">${sections(j).map((s) => (s.kind === 'pt'
+    ? `<span class="pt" style="flex-grow:${s.duration};--lc:${esc(s.line.color)};--lt:${esc(s.line.textColor)}">${esc(s.line.code)}</span>`
+    : `<span class="wk" style="flex-grow:${s.duration}">${ICON.walk}${s.duration < 3600 ? minutes(s.duration) : lasting(s.duration)}</span>`)).join('')}</span>`;
+}
+
+function journeyCard(j, i, all) {
+  const walk = sections(j).filter((s) => s.kind === 'walk').reduce((t, s) => t + s.duration, 0);
+  const best = all.length > 1 && all.every((o) => o === j || minutes(o.duration) > minutes(j.duration));
+  const rides = j.sections.some((s) => s.kind === 'pt');
+  const facts = [best && 'Le plus rapide', rides && (j.transfers ? plural(j.transfers, 'correspondance') : 'Direct'), walk >= 60 && `${lasting(walk)} à pied`].filter(Boolean);
+  return `<button class="jr" data-jr="${i}" data-fx="open"><span class="top"><span class="dur">${lasting(j.duration)}</span><span class="in" data-in="${j.dep}">${leaves(j.dep, Date.now())}</span></span>${bar(j)}
+    <span class="foot"><b>${clock(j.dep)} – ${clock(j.arr)}</b><span>${facts.join(' · ')}</span></span></button>`;
+}
+
+function journeyView(j, closeBtn) {
+  const secs = sections(j);
+  const last = j.sections[j.sections.length - 1];
+  const head = `<div class="title"><h1>Vers ${esc(last.to || 'l’arrivée')}</h1><div class="sub"><span>${[day(j.dep), `${clock(j.dep)} – ${clock(j.arr)}`, lasting(j.duration), j.transfers && plural(j.transfers, 'correspondance')].filter(Boolean).join(' · ')}</span></div></div>${closeBtn}`;
+  const color = (s) => (s && s.kind === 'pt' ? esc(s.line.color) : 'var(--muted)');
+  const point = (t, name, c, cls = '') => `<div class="p ${cls}" style="--lc:${c}"><time>${clock(t)}</time><i></i><b>${esc(name)}</b></div>`;
+  const steps = secs.map((s, i) => point(s.dep, s.from || 'Départ', s.kind === 'pt' ? color(s) : color(secs[i - 1])) + (s.kind === 'pt'
+    ? `<div class="s" style="--lc:${color(s)}"><i></i><div>${badge(s.line, 'sm')} ${esc(s.direction ? 'vers ' + s.direction : s.line.name)}<small>${[s.stops && plural(s.stops, 'arrêt'), lasting(s.duration)].filter(Boolean).join(' · ')}</small></div></div>`
+    : `<div class="s walk"><i></i><div>${s.transfer ? 'Correspondance à pied' : 'Marche'}, ${lasting(s.duration)}</div></div>`)).join('');
+  return [head, `<div class="trip-hero"><div class="big" data-trip></div><div class="meta"></div><button class="go" id="go-btn" data-fx="go">${ICON.go}Commencer</button></div>
+    ${secs.length > 1 ? `<div class="bar-wrap">${bar(j)}</div>` : ''}<div class="tl">${steps}${point(j.arr, last.to || 'Arrivée', color(secs.at(-1)), 'end')}</div>`];
 }
 
 /* ---------- Sélections ---------- */
@@ -275,13 +417,26 @@ function reset() {
   unfocusLine();
   map.selectStop(null);
   map.showJourney(null);
-  document.body.classList.remove('band-open');
   renderBand();
+}
+
+/** Referme la vue affichée : un arrêt choisi sur une ligne ramène à la ligne, sinon à l'accueil. */
+function closeView() {
+  if (S.stop && S.filterLine && S.line) {
+    S.stop = null; S.filterLine = null; S.deps = [];
+    clearInterval(depTimer);
+    map.selectStop(null);
+    renderBand();
+  } else {
+    setQuery('');
+    reset();
+  }
 }
 
 function unfocusLine() {
   S.lineToken++;
   S.line = null;
+  S.opening = null;
   S.vehicles = 0;
   clearTimeout(vehTimer);
   map.clearLine();
@@ -294,7 +449,8 @@ async function focusLine(lineId, { fit = true } = {}) {
   clearTimeout(vehTimer);
   try {
     const det = await S.api.lineDetails(lineId);
-    if (token !== S.lineToken || !det.line) return;
+    if (token !== S.lineToken) return;
+    if (!det.line) throw new Error('ligne inconnue');
     const model = buildLineModel(det.lines, det.stops);
     // Arrêts rangés le long de la ligne, depuis un terminus.
     if (model.graph && det.stops.length) {
@@ -309,7 +465,8 @@ async function focusLine(lineId, { fit = true } = {}) {
         if (dist(c, [s.lon, s.lat]) < 120) [s.lon, s.lat] = c;
       }
     }
-    S.line = { ...det.line, stops: det.stops, model, fleet: new Fleet(model, det.line.mode) };
+    S.line = { ...det.line, stops: det.stops, model, fleet: new Fleet(model, det.line.mode), state: 'wait' };
+    S.opening = null;
     S.vehicles = 0;
     await map.ready;
     map.showLine(S.line, det.lines, det.stops, { fit, live: !!S.guide });
@@ -317,7 +474,10 @@ async function focusLine(lineId, { fit = true } = {}) {
     renderBand();
     refreshVehicles(token);
   } catch (e) {
-    if (token === S.lineToken) fail(e);
+    if (token !== S.lineToken) return;
+    S.opening = null;
+    renderBand();
+    fail(e);
   }
 }
 
@@ -332,11 +492,14 @@ async function refreshVehicles(token) {
     if (token !== S.lineToken) return;
     every = r.every;
     map.setVehicles(line.fleet.update(r.calls, Date.now(), r.asked));
-    countVehicles();
+    line.state = 'ok';
   } catch (e) {
     if (token !== S.lineToken) return;
+    line.state = 'error';
     if (e instanceof KeyError) fail(e); // sinon : les véhicules continuent sur leur lancée
   }
+  countVehicles();
+  if (!S.journey || S.guide) renderBand();
   clearTimeout(vehTimer);
   vehTimer = setTimeout(() => refreshVehicles(token), every);
 }
@@ -345,19 +508,12 @@ function countVehicles() {
   const n = S.line ? S.line.fleet.visible(Date.now()).length : 0;
   if (n === S.vehicles) return;
   S.vehicles = n;
-  if (!S.journey) renderHeadOnly();
-}
-
-function renderHeadOnly() {
-  // Met à jour l'en-tête sans toucher à la liste (évite de perdre le défilement).
-  const body = $('#band-body');
-  const keep = body.scrollTop;
-  renderBand();
-  body.scrollTop = keep;
+  if (!S.journey) renderBand();
 }
 
 async function selectStop(stop, { lineId = null, fly = true } = {}) {
   S.journey = null;
+  S.opening = null;
   map.showJourney(null);
   S.stop = stop;
   S.filterLine = lineId;
@@ -393,7 +549,7 @@ async function loadDepartures(first) {
     if (S.stop !== stop) return;
     S.deps = list.filter((d) => d.time >= Date.now() - 15000).sort((a, b) => a.time - b.time);
     S.depsState = 'ok';
-    renderHeadOnly();
+    renderBand();
     // La ligne du passage regardé s'affiche en 3D sur la carte.
     if (first && S.deps.length && !S.filterLine) {
       S.pick = depKey(S.deps[0]);
@@ -413,14 +569,10 @@ function selectLine(line) {
   map.selectStop(null);
   map.showJourney(null);
   if (S.line && S.line.id !== line.id) unfocusLine();
-  if (!S.line) {
-    $('#band-head').innerHTML = lineHead(line, 'Chargement de la ligne…');
-    $('#band-body').innerHTML = '<div class="spin"></div>';
-    focusLine(line.id, { fit: true });
-  } else {
-    renderBand();
-    map.fit(S.line.stops.map((s) => [s.lon, s.lat]));
-  }
+  if (!S.line) S.opening = line;
+  renderBand();
+  if (S.line) map.fit(S.line.stops.map((s) => [s.lon, s.lat]));
+  else focusLine(line.id, { fit: true });
 }
 
 function selectJourney(j) {
@@ -439,44 +591,88 @@ let DEMO_LINES = [];
 let searchSeq = 0;
 let searchTimer = 0;
 
+const searching = () => document.body.classList.contains('searching');
+
+function openSearch() {
+  if (searching()) return;
+  document.body.classList.add('searching');
+  $('#q-back').setAttribute('aria-label', 'Fermer la recherche');
+  $('#results').hidden = false;
+  $('#results').scrollTop = 0;
+  onSearchInput();
+  syncBack();
+}
+
+function closeSearch() {
+  if (!searching()) return;
+  document.body.classList.remove('searching');
+  $('#q-back').setAttribute('aria-label', 'Rechercher');
+  $('#results').hidden = true;
+  $('#q').blur();
+  searchSeq++;
+  syncBack();
+}
+
+function setQuery(text) {
+  $('#q').value = text;
+  $('#q-clear').hidden = !text;
+}
+
 function onSearchInput() {
   const q = $('#q').value.trim();
-  $('#q-clear').hidden = !q;
+  $('#q-clear').hidden = !$('#q').value;
   clearTimeout(searchTimer);
-  if (!S.api.demo && q.length < 2) { $('#results').hidden = true; return; }
+  if (!S.api.demo && q.length < 2) { searchSeq++; renderRecents(); return; }
   searchTimer = setTimeout(async () => {
     const seq = ++searchSeq;
     try {
       const r = await S.api.search(q);
-      if (seq !== searchSeq) return;
-      renderResults(r);
+      if (seq === searchSeq && searching()) renderResults(r);
     } catch (e) {
-      if (seq === searchSeq) { $('#results').hidden = true; fail(e); }
+      if (seq === searchSeq) fail(e);
     }
-  }, 260);
+  }, q ? 260 : 0);
 }
+
+const placeRow = (attr, name, label, icon = ICON.pin, cls = '') => `<button class="res" ${attr}><span class="lead"><span class="pin ${cls}">${icon}</span></span><span class="txt"><div class="t1">${esc(name)}</div><div class="t2">${esc(label || '')}</div></span></button>`;
+const lineRow = (attr, l) => `<button class="res" ${attr} data-fx="${esc(l.mode)}"><span class="lead">${badge(l)}</span><span class="txt"><div class="t1">${esc(l.name || l.code)}</div><div class="t2">${esc([MODE_NAME[l.mode], l.network].filter(Boolean).join(' · '))}</div></span></button>`;
 
 let lastResults = { lines: [], stops: [] };
 function renderResults(r) {
   lastResults = r;
-  const box = $('#results');
   const parts = [];
-  if (r.lines.length) {
-    parts.push('<div class="res-title">Lignes</div>');
-    r.lines.slice(0, 6).forEach((l, i) => parts.push(`<button class="res" data-rl="${i}">${badge(l)}<div class="txt"><div class="t1">${esc(l.name || l.code)}</div><div class="t2">${esc([MODE_NAME[l.mode], l.network].filter(Boolean).join(' · '))}</div></div></button>`));
-  }
-  if (r.stops.length) {
-    parts.push('<div class="res-title">Arrêts</div>');
-    r.stops.slice(0, 8).forEach((s, i) => parts.push(`<button class="res" data-rs="${i}"><span class="pin">${ICON.pin}</span><div class="txt"><div class="t1">${esc(s.name)}</div><div class="t2">${esc(s.label !== s.name ? s.label : '')}</div></div></button>`));
-  }
-  box.innerHTML = parts.join('') || '<div class="empty">Aucun résultat</div>';
-  box.hidden = false;
+  if (r.lines.length) parts.push('<div class="res-title">Lignes</div>', ...r.lines.slice(0, 6).map((l, i) => lineRow(`data-rl="${i}"`, l)));
+  if (r.stops.length) parts.push('<div class="res-title">Arrêts</div>', ...r.stops.slice(0, 8).map((x, i) => placeRow(`data-rs="${i}" data-fx="stop"`, x.name, x.label !== x.name ? x.label : '')));
+  $('#results').innerHTML = parts.join('') || '<div class="empty">Aucun résultat. Essaie un autre nom, ou juste le numéro de la ligne.</div>';
 }
 
-function closeSearch() {
-  $('#results').hidden = true;
-  $('#q').blur();
+/** Champ vide : les dernières recherches. */
+function renderRecents() {
+  $('#results').innerHTML = S.recents.length
+    ? `<div class="res-title">Récents</div>${S.recents.map((x) => (x.kind === 'line' ? lineRow(`data-again="${esc(x.id)}"`, x) : placeRow(`data-again="${esc(x.id)}" data-fx="stop"`, x.name, x.label !== x.name ? x.label : '', ICON.past))).join('')}<button class="link" id="forget">Effacer</button>`
+    : '<div class="empty">Tape un numéro de ligne, un arrêt ou une gare.</div>';
 }
+
+function saveRecents(list) {
+  S.recents = list.slice(0, 6);
+  store.set('recents', JSON.stringify(S.recents));
+}
+
+function remember(kind, x) {
+  if (S.api.demo) return;
+  const keep = kind === 'line' ? ['id', 'code', 'name', 'color', 'textColor', 'mode', 'network'] : ['id', 'name', 'label', 'lon', 'lat'];
+  saveRecents([{ kind, ...Object.fromEntries(keep.map((k) => [k, x[k]])) }, ...S.recents.filter((o) => o.id !== x.id)]);
+}
+
+/** Ouvre une ligne ou un arrêt choisi dans la recherche ou parmi les récents. */
+function pick(kind, x) {
+  closeSearch();
+  if (!x) return;
+  setQuery(x.name || x.code);
+  remember(kind, x);
+  if (kind === 'line') selectLine(x); else selectStop(x);
+}
+const pickAgain = (id) => { const x = [...S.nearby.map((n) => ({ ...n, kind: 'stop' })), ...S.recents].find((o) => o.id === id); if (x) pick(x.kind, x); };
 
 /* ---------- Itinéraire ---------- */
 
@@ -489,14 +685,14 @@ function routeSuggest(which) {
   S.route.active = which;
   const q = $('#' + which).value.trim();
   clearTimeout(placeTimer);
-  const me = `<button class="res" data-me><span class="pin">${ICON.me}</span><div class="txt"><div class="t1">Ma position</div></div></button>`;
+  const me = placeRow('data-me', 'Ma position', '', ICON.me, 'me');
   if (!S.api.demo && q.length < 2) { $('#route-list').innerHTML = me; return; }
   placeTimer = setTimeout(async () => {
     const seq = ++placeSeq;
     try {
       lastPlaces = await S.api.places(q);
       if (seq !== placeSeq) return;
-      $('#route-list').innerHTML = me + (lastPlaces.map((p, i) => `<button class="res" data-pl="${i}"><span class="pin">${ICON.pin}</span><div class="txt"><div class="t1">${esc(p.name)}</div><div class="t2">${esc(p.label !== p.name ? p.label : p.kind === 'stop' ? 'Arrêt' : '')}</div></div></button>`).join('') || '<div class="empty">Aucun lieu trouvé</div>');
+      $('#route-list').innerHTML = me + (lastPlaces.map((p, i) => placeRow(`data-pl="${i}"`, p.name, p.label !== p.name ? p.label : '')).join('') || '<div class="empty">Aucun lieu trouvé.</div>');
     } catch (e) {
       if (seq === placeSeq) fail(e);
     }
@@ -515,15 +711,19 @@ async function computeRoute() {
   if (!from || !to) return;
   const seq = ++placeSeq;
   document.activeElement && document.activeElement.blur();
-  $('#route-list').innerHTML = '<div class="spin"></div>';
+  const list = $('#route-list');
+  list.scrollTop = 0;
+  list.innerHTML = '<div class="sk sk-jr"></div>'.repeat(3);
   try {
     const found = await S.api.journeys(from, to, S.when);
     if (seq !== placeSeq) return;
     lastJourneys = found.map((j) => ({ ...j, dest: to }));
-    $('#route-list').innerHTML = lastJourneys.map((j, i) => `<button class="jr" data-jr="${i}"><div class="top"><span class="dur">${Math.round(j.duration / 60)} min</span><span class="hrs">${day(j.dep) ? `${day(j.dep)} · ` : ''}${clock(j.dep)} – ${clock(j.arr)}</span></div><div class="legs">${legs(j)}</div></button>`).join('') || '<div class="empty">Aucun itinéraire trouvé.</div>';
+    list.innerHTML = lastJourneys.map(journeyCard).join('') || '<div class="empty">Aucun itinéraire trouvé.</div>';
+    list.classList.add('enter');
+    setTimeout(() => list.classList.remove('enter'), 520);
   } catch (e) {
     if (seq !== placeSeq) return;
-    $('#route-list').innerHTML = '<div class="empty">Itinéraire indisponible.</div>';
+    list.innerHTML = '<div class="empty">Itinéraire indisponible pour le moment.</div>';
     fail(e);
   }
 }
@@ -551,12 +751,11 @@ async function aroundMe() {
     if (S.api.demo) return;
     S.nearby = await S.api.nearby(u.lon, u.lat);
     if (!S.stop && !S.line && !S.journey) {
-      if (S.nearby.length) selectStop(S.nearby[0], { fly: false });
-      else renderBand();
+      if (S.nearby.length) { fx.play('stop'); selectStop(S.nearby[0], { fly: false }); } else renderBand();
     }
   } catch (e) {
     if (e instanceof KeyError) fail(e);
-    else toast('Position indisponible. Autorise la localisation pour Busy.');
+    else toast('Position indisponible. Autorise la localisation pour Busy.', { bad: true });
   }
 }
 
@@ -566,7 +765,7 @@ const isoDay = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${pa
 
 function renderWhen() {
   const w = S.when;
-  document.querySelectorAll('[data-when]').forEach((b) => b.classList.toggle('on', b.dataset.when === w.mode));
+  pickSeg($('#when-seg'), (b) => b.dataset.when === w.mode);
   $('#when-at').hidden = w.mode === 'now';
   $('#when-note').hidden = w.mode === 'now' || w.at > Date.now() - 60000;
   if (w.mode === 'now') return;
@@ -605,8 +804,6 @@ async function keepScreenOn(on) {
   } catch { /* l'écran s'éteindra normalement */ }
 }
 
-const buzz = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch { /* sans vibreur */ } };
-
 function saveGuide() {
   const G = S.guide;
   store.set('guide', G ? JSON.stringify({ journey: G.journey, i: G.i, demo: S.api.demo }) : '');
@@ -617,7 +814,7 @@ function startGuide(journey, i = 0) {
   S.journey = journey;
   S.guide = { journey, steps: buildSteps(journey), i, fix: S.guide ? S.guide.fix : null, delay: 0, nextDelay: 0, live: false, vehicle: '', follow: true, holdUntil: 0, warned: -1, watch: null };
   document.body.classList.add('guiding');
-  document.body.classList.remove('band-open');
+  sheet.to('low');
   $('#guide').hidden = false;
   map.ready.then(() => { map.showJourney(journey); enterStep(); });
   if (navigator.geolocation) {
@@ -625,7 +822,6 @@ function startGuide(journey, i = 0) {
   }
   keepScreenOn(true);
   renderBand();
-  syncPad();
 }
 
 function stopWatch() {
@@ -643,7 +839,6 @@ function stopGuide() {
   unfocusLine();
   map.selectStop(null);
   if (S.journey) map.showJourney(S.journey);
-  syncPad();
   renderBand();
 }
 
@@ -729,7 +924,8 @@ function goStep(i, manual) {
   if (s.type === 'board') G.delay = G.nextDelay;
   if (s.type !== 'board' && s.type !== 'ride') { G.nextDelay = 0; G.vehicle = ''; G.live = false; }
   if (manual) G.holdUntil = Date.now() + 60000; // laisse la main avant de reprendre le suivi automatique
-  else buzz(150);
+  if (s.type === 'done') fx.play('arrive');
+  else if (!manual) fx.play('step');
   enterStep();
 }
 
@@ -780,7 +976,7 @@ function renderGuide(now) {
     sub = st.soon ? 'Prépare-toi, c’est le prochain !' : `Prochain : ${st.next || s.to}`;
     if (st.soon) {
       cls = 'soon';
-      if (G.warned !== G.i) { G.warned = G.i; buzz([250, 120, 250]); }
+      if (G.warned !== G.i) { G.warned = G.i; fx.play('soon'); }
     }
   } else {
     icon = ICON.flag;
@@ -805,11 +1001,11 @@ function renderGuide(now) {
   }
 }
 
-function renderGuideBand(head, body) {
+function renderGuideBand(body) {
   const G = S.guide;
   const keep = body.scrollTop;
   const done = G.steps[G.i].type === 'done';
-  head.innerHTML = `<div class="title"><h1 id="guide-arr"></h1><div class="sub" id="guide-eta"></div></div><button class="stop-btn" id="guide-stop">${done ? 'Terminer' : 'Quitter'}</button>`;
+  const head = `<div class="title"><h1 id="guide-arr"></h1><div class="sub"><span id="guide-eta"></span></div></div><button class="stop-btn" id="guide-stop" data-fx="close">${done ? 'Terminer' : 'Quitter'}</button>`;
   const row = (s, i) => {
     const [t, u] = s.type === 'walk' ? [s.transfer ? 'Correspondance à pied' : `Marche jusqu’à ${s.to}`, `${Math.max(1, Math.round(s.duration / 60))} min`]
       : s.type === 'board' ? [`${s.direction ? 'Direction ' + s.direction : 'Monte à bord'}`, `${clock(s.dep)} · ${s.from}`]
@@ -817,13 +1013,13 @@ function renderGuideBand(head, body) {
           : ['Arrivée', s.to];
     return `<div class="gs ${i < G.i ? 'past' : i === G.i ? 'cur' : ''}" style="--lc:${s.line ? esc(s.line.color) : 'var(--muted)'}"><i></i><div><div class="s1">${s.type === 'board' ? badge(s.line, 'sm') + ' ' : ''}${esc(t)}</div><div class="s2">${esc(u)}</div></div></div>`;
   };
-  body.innerHTML = `${done ? '' : `<div class="gnav"><button class="btn sq" id="g-prev" aria-label="Étape précédente" ${G.i ? '' : 'disabled'}>${ICON.back}</button>
-    <button class="btn primary grow" id="g-next">Étape suivante</button><button class="btn" id="g-redo">${ICON.redo}Recalculer</button></div>`}
-    <div class="gsteps">${G.steps.map(row).join('')}</div>`;
-  // Nouvelle étape : on la montre juste sous les boutons.
-  const cur = body.querySelector('.gs.cur'), nav = body.querySelector('.gnav');
-  if (G.shown !== G.i && cur && nav) body.scrollTop = cur.offsetTop - nav.offsetHeight - 2;
-  else body.scrollTop = keep;
+  fill(head, `${done ? '' : `<div class="gnav"><button class="btn sq" id="g-prev" data-fx="seg0" aria-label="Étape précédente" ${G.i ? '' : 'disabled'}>${ICON.back}</button>
+    <button class="btn primary grow" id="g-next" data-fx="seg2">Étape suivante</button><button class="btn" id="g-redo">${ICON.redo}Recalculer</button></div>`}
+    <div class="gsteps">${G.steps.map(row).join('')}</div>`);
+  // Volet bas : l'étape en cours se place juste sous les boutons, les précédentes passent derrière.
+  const list = body.querySelector('.gsteps'), cur = list.querySelector('.gs.cur');
+  list.style.setProperty('--up', `${done ? 0 : cur.offsetTop - list.firstElementChild.offsetTop}px`);
+  body.scrollTop = G.shown === G.i ? keep : 0;
   G.shown = G.i;
 }
 
@@ -833,13 +1029,14 @@ async function recalc() {
   const s = G.steps[G.i];
   const fresh = isFresh(G.fix, Date.now());
   const at = fresh ? G.fix.pos : s.type === 'ride' || s.type === 'walk' ? (s.coords[0] || s.end) : s.end;
-  if (!dest || !at) return toast('Recalcul impossible ici.');
+  if (!dest || !at) return toast('Recalcul impossible ici.', { bad: true });
   toast('Recalcul en cours…');
   try {
     const [j] = await S.api.journeys({ name: 'Ma position', lon: at[0], lat: at[1] }, dest);
     if (S.guide !== G) return;
-    if (!j) return toast('Aucun autre itinéraire trouvé.');
+    if (!j) return toast('Aucun autre itinéraire trouvé.', { bad: true });
     startGuide({ ...j, dest });
+    fx.play('ok');
     toast('Nouvel itinéraire prêt.');
   } catch (e) { fail(e); }
 }
@@ -857,11 +1054,15 @@ function resumeGuide() {
 
 /* ---------- Panneaux ---------- */
 
+const openedPanel = () => document.querySelector('.panel:not([hidden]):not(.out)');
+
 function openPanel(id) {
   closeSearch();
-  document.querySelectorAll('.panel').forEach((p) => { p.hidden = p.id !== id; });
-  if (history.state && history.state.panel) history.replaceState({ panel: id }, '');
-  else history.pushState({ panel: id }, '');
+  for (const p of document.querySelectorAll('.panel')) {
+    p.classList.remove('out');
+    p.hidden = p.id !== id;
+  }
+  syncBack();
   if (id === 'tuto') tutorial.show();
   if (id === 'settings') {
     $('#key').value = store.get('key');
@@ -879,8 +1080,37 @@ function openPanel(id) {
 }
 
 function closePanels() {
-  if (history.state && history.state.panel) history.back();
-  else document.querySelectorAll('.panel').forEach((p) => { p.hidden = true; });
+  const p = openedPanel();
+  if (!p) return;
+  if (p.contains(document.activeElement)) document.activeElement.blur();
+  p.classList.add('out');
+  setTimeout(() => { if (p.classList.contains('out')) { p.hidden = true; p.classList.remove('out'); } }, 150);
+  syncBack();
+}
+
+/* ---------- Bouton Retour d'Android ---------- */
+
+/** Quelque chose à refermer avant de quitter l'appli ? Pendant le guidage, Retour la met en arrière-plan. */
+const canGoBack = () => !!openedPanel() || searching() || sheet.snap === 'high' || (!S.guide && !!(S.stop || S.line || S.opening || S.journey));
+
+let holding = false;
+function syncBack() {
+  const on = canGoBack();
+  if (on === holding) return;
+  holding = on;
+  if (onPhone) Native.holdBack({ on }).catch(() => {});
+}
+
+function goBack() {
+  const p = openedPanel();
+  if (p) { if (p.id !== 'tuto' || !tutorial.back()) closePanels(); return; }
+  if (searching()) return closeSearch();
+  if (sheet.snap === 'high') return sheet.to('low');
+  if (S.guide) return;
+  // Depuis un itinéraire, on retrouve la liste des propositions.
+  const again = S.journey && S.route.from && S.route.to;
+  closeView();
+  if (again) openPanel('route');
 }
 
 async function setDemo(on) {
@@ -893,7 +1123,6 @@ async function setDemo(on) {
   if (on) {
     DEMO_LINES = (await demo.search('')).lines;
     renderBand();
-    toast('Démo : lignes et horaires fictifs.');
     selectLine(DEMO_LINES[0]);
   }
 }
@@ -901,22 +1130,25 @@ async function setDemo(on) {
 /* ---------- Démarrage ---------- */
 
 function bind() {
-  $('#q').addEventListener('input', onSearchInput);
-  $('#q').addEventListener('focus', () => { if ($('#q').value.trim() || S.api.demo) onSearchInput(); });
-  $('#q-clear').addEventListener('click', () => { $('#q').value = ''; $('#q-clear').hidden = true; $('#results').hidden = true; $('#q').focus(); });
+  const q = $('#q');
+  q.addEventListener('focus', openSearch);
+  q.addEventListener('input', onSearchInput);
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const first = $('#results .res'); if (first) first.click(); } });
+  $('#q-back').addEventListener('click', () => (searching() ? closeSearch() : q.focus()));
+  $('#q-clear').addEventListener('click', () => { setQuery(''); if (searching()) onSearchInput(); q.focus(); });
   $('#results').addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    closeSearch();
-    if (b.dataset.rl != null) { const l = lastResults.lines[+b.dataset.rl]; $('#q').value = l.name || l.code; selectLine(l); }
-    if (b.dataset.rs != null) { const s = lastResults.stops[+b.dataset.rs]; $('#q').value = s.name; selectStop(s); }
-    $('#q-clear').hidden = !$('#q').value;
+    if (b.id === 'forget') { saveRecents([]); renderRecents(); }
+    else if (b.dataset.again) pickAgain(b.dataset.again);
+    else if (b.dataset.rl != null) pick('line', lastResults.lines[+b.dataset.rl]);
+    else if (b.dataset.rs != null) pick('stop', lastResults.stops[+b.dataset.rs]);
   });
-  $('#map').addEventListener('pointerdown', closeSearch);
+  // Faire défiler une liste range le clavier.
+  for (const el of [$('#results'), $('#route-list')]) el.addEventListener('touchmove', () => { if (document.activeElement.tagName === 'INPUT') document.activeElement.blur(); }, { passive: true });
   $('#route-btn').addEventListener('click', () => openPanel('route'));
   $('#settings-btn').addEventListener('click', () => openPanel('settings'));
   document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closePanels));
-  window.addEventListener('popstate', () => document.querySelectorAll('.panel').forEach((p) => { p.hidden = true; }));
   $('#locate').addEventListener('click', () => {
     if (!S.guide) return aroundMe();
     S.guide.follow = true;
@@ -926,7 +1158,15 @@ function bind() {
   $('#when-date').addEventListener('change', onWhenInput);
   $('#when-time').addEventListener('change', onWhenInput);
   $('#tuto-btn').addEventListener('click', () => openPanel('tuto'));
-  $('#band-handle').addEventListener('click', () => document.body.classList.toggle('band-open'));
+  $('#band-handle').addEventListener('click', () => sheet.toggle());
+  $('#band').addEventListener('pointerdown', () => { pressed = true; }, { capture: true, passive: true });
+  for (const type of ['pointerup', 'pointercancel']) {
+    addEventListener(type, () => {
+      if (!pressed) return;
+      pressed = false;
+      setTimeout(() => { if (late && !pressed) { late = false; renderBand(); } }, 0); // après le clic
+    }, { capture: true, passive: true });
+  }
 
   $('#band').addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -937,30 +1177,20 @@ function bind() {
     else if (b.id === 'g-prev') goStep(S.guide.i - 1, true);
     else if (b.id === 'g-redo') recalc();
     else if (b.id === 'tuto-chip') openPanel('tuto');
-    else if (b.id === 'band-close') {
-      // Depuis un arrêt choisi sur une ligne, on revient à la ligne ; sinon à l'accueil.
-      if (S.stop && S.filterLine && S.line) {
-        S.stop = null; S.filterLine = null; S.deps = [];
-        clearInterval(depTimer);
-        map.selectStop(null);
-        renderBand();
-      } else {
-        $('#q').value = ''; $('#q-clear').hidden = true;
-        reset();
-      }
-    } else if (b.id === 'near-btn') aroundMe();
+    else if (b.id === 'band-close') closeView();
+    else if (b.id === 'retry') selectStop(S.stop, { lineId: S.filterLine, fly: false });
+    else if (b.id === 'near-btn') aroundMe();
     else if (b.id === 'demo-chip') setDemo(true);
     else if (b.dataset.line) selectLine(DEMO_LINES.find((l) => l.id === b.dataset.line));
-    else if (b.dataset.near) selectStop(S.nearby.find((s) => s.id === b.dataset.near));
+    else if (b.dataset.again) pickAgain(b.dataset.again);
     else if (b.dataset.stop && S.line) {
       const s = S.line.stops.find((x) => x.id === b.dataset.stop);
-      document.body.classList.remove('band-open');
       if (s) selectStop({ id: s.id, name: s.name, lon: s.lon, lat: s.lat }, { lineId: S.line.id });
     } else if (b.dataset.row != null) {
-      const d = S.deps[+b.dataset.row];
+      const d = S.deps.find((x) => rowKey(x) === b.dataset.row);
       if (!d) return;
       S.pick = depKey(d);
-      renderHeadOnly();
+      renderBand();
       if (d.lineId && (!S.line || S.line.id !== d.lineId)) { unfocusLine(); focusLine(d.lineId, { fit: false }); }
     }
   });
@@ -970,7 +1200,9 @@ function bind() {
     el.addEventListener('input', () => { S.route[which] = null; routeSuggest(which); });
     el.addEventListener('focus', () => { el.select(); routeSuggest(which); });
   }
+  let turns = 0;
   $('#swap').addEventListener('click', () => {
+    $('#swap .ico').style.transform = `rotate(${++turns * 180}deg)`;
     const r = S.route;
     [r.from, r.to] = [r.to, r.from];
     $('#from').value = r.from ? r.from.name : '';
@@ -981,20 +1213,33 @@ function bind() {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.me != null) {
-      try { const u = await locate(); setRoutePoint(S.route.active, { name: 'Ma position', ...u }); } catch { toast('Position indisponible.'); }
+      try { const u = await locate(); setRoutePoint(S.route.active, { name: 'Ma position', ...u }); } catch { toast('Position indisponible.', { bad: true }); }
     } else if (b.dataset.pl != null) setRoutePoint(S.route.active, lastPlaces[+b.dataset.pl]);
     else if (b.dataset.jr != null) { closePanels(); selectJourney(lastJourneys[+b.dataset.jr]); }
   });
 
-  $('#key-save').addEventListener('click', async () => {
-    const k = $('#key').value.trim();
-    store.set('key', k);
-    prim.setKey(k);
-    if (S.api.demo) await setDemo(false);
+  $('#key-save').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    const k = $('#key').value.replace(/\s+/g, '');
+    b.disabled = true;
+    const state = k ? await prim.check(k) : 'none';
+    b.disabled = false;
+    if (state === 'refused') return toast('Clé refusée. Vérifie que tu l’as copiée en entier.', { bad: true });
+    await saveKey(k);
     closePanels();
-    renderBand();
-    toast(k ? 'Clé enregistrée.' : 'Clé supprimée.');
+    fx.play(k ? 'ok' : 'off');
+    toast({ ok: 'Clé vérifiée et enregistrée.', none: 'Clé supprimée.' }[state] || 'Clé enregistrée, mais pas encore testée : pas de réseau.');
   });
+  for (const [id, key, set] of [['opt-sound', 'sound', 'setSound'], ['opt-touch', 'touch', 'setTouch']]) {
+    const b = $('#' + id);
+    b.setAttribute('aria-checked', store.get(key, '1') === '1');
+    b.addEventListener('click', () => {
+      const on = b.getAttribute('aria-checked') !== 'true';
+      b.setAttribute('aria-checked', on);
+      store.set(key, on ? '1' : '0');
+      fx[set](on);
+    });
+  }
   $('#demo-btn').addEventListener('click', async () => { closePanels(); await setDemo(!S.api.demo); });
   $('#theme-seg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-theme-pref]');
@@ -1011,22 +1256,36 @@ function bind() {
   });
 }
 
-/** Zone libre de la carte : entre le haut (recherche ou consigne) et le bandeau. */
+async function saveKey(k) {
+  store.set('key', k);
+  prim.setKey(k);
+  if (S.api.demo) await setDemo(false);
+  renderBand();
+}
+
+/** Zone libre de la carte : entre le haut (recherche ou consigne) et le volet, même s'il est grand ouvert. */
 function syncPad() {
+  if (!map) return;
   const top = $(S.guide ? '#guide' : '#top').getBoundingClientRect();
-  map.setPadding(top.bottom + 24, $('#band').getBoundingClientRect().height + 24);
+  map.setPadding(top.bottom + 24, sheet.at[sheet.snap === 'mini' ? 'mini' : 'low'] + 24);
+}
+
+/** Le bouton position et les messages suivent le bord du volet. */
+function rideSheet(h, ms, ease) {
+  const glide = ms ? `translate ${ms}ms ${ease}` : 'translate 0s';
+  const fab = $('#locate');
+  fab.style.transition = `${glide}, transform 0.26s var(--spring), opacity 0.18s`;
+  fab.style.translate = `0 ${-h}px`;
+  fab.classList.toggle('off', h > innerHeight * 0.6);
+  $('#toast').style.translate = `0 ${-Math.min(h, innerHeight * 0.6)}px`;
 }
 
 const tutorial = setupTutorial($('#tuto'), {
   store,
   check: (k) => prim.check(k),
   paste: async () => (onPhone ? (await Native.paste()).text : navigator.clipboard.readText()),
-  async save(k) {
-    store.set('key', k);
-    prim.setKey(k);
-    if (S.api.demo) await setDemo(false);
-    renderBand();
-  },
+  save: saveKey,
+  play: (name) => fx.play(name),
   close: closePanels,
   demo: async () => { closePanels(); await setDemo(true); },
   near: () => { closePanels(); aroundMe(); },
@@ -1037,21 +1296,29 @@ async function start() {
   S.theme = resolveTheme();
   document.documentElement.dataset.theme = S.theme;
   prim.setKey(store.get('key'));
+  try { S.recents = JSON.parse(store.get('recents', '[]')); } catch { /* liste illisible : on repart de zéro */ }
+  fx.init({ native: onPhone ? Native : null, sound: store.get('sound', '1') === '1', touch: store.get('touch', '1') === '1' });
+  sheet = new Sheet($('#band'), $('#band-top'), $('#band-body'), {
+    move: rideSheet,
+    snap: () => fx.play('snap'),
+    settle: () => { syncPad(); syncBack(); },
+  });
   map = new MapView($('#map'), S.theme, {
     onDrag: () => { if (S.guide) S.guide.follow = false; },
     onStop: (id) => {
       if (!S.line) return;
       const s = S.line.stops.find((x) => x.id === id);
-      if (s) selectStop({ id: s.id, name: s.name, lon: s.lon, lat: s.lat }, { lineId: S.line.id, fly: false });
+      if (s) { fx.play('stop'); selectStop({ id: s.id, name: s.name, lon: s.lon, lat: s.lat }, { lineId: S.line.id, fly: false }); }
     },
   });
-  syncPad();
+  if (onPhone) Native.addListener('back', goBack);
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') goBack(); });
   addEventListener('resize', syncPad);
   bind();
   applyTheme();
   renderBand();
   setInterval(tick, 1000);
-  window.__busy = { S, map };
+  window.__busy = { S, map, fx, sheet };
   const params = new URLSearchParams(location.search);
   if (params.has('demo') || store.get('demo') === '1') await setDemo(true);
   else if (!prim.hasKey() && store.get('tuto') !== 'vu') openPanel('tuto');

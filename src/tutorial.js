@@ -42,19 +42,20 @@ const MSG = {
   network: 'Impossible de joindre Île-de-France Mobilités. Vérifie ta connexion, puis réessaie.',
 };
 
-export function setupTutorial(el, { store, check, paste, save, close, demo, near }) {
+export function setupTutorial(el, { store, check, paste, save, play, close, demo, near }) {
   let page = 0;
   let busy = false;
 
   const say = (k, cls = '') => {
     const m = el.querySelector('#t-msg');
     if (m) { m.textContent = k ? MSG[k] : ''; m.className = 't-msg ' + cls; }
+    if (cls === 'bad') play('error');
   };
 
   function render() {
     el.innerHTML = `<div class="t-top"><button class="icon-btn" data-t="back" aria-label="Retour" ${page && page < LAST ? '' : 'style="visibility:hidden"'}>${BACK}</button>
       <div class="t-dots" role="img" aria-label="Étape ${page + 1} sur ${LAST + 1}">${PAGES.map((_, i) => `<i class="${i <= page ? 'on' : ''}"></i>`).join('')}</div>
-      <button class="icon-btn" data-t="close" aria-label="Fermer">${X}</button></div><div class="t-page">${PAGES[page]()}</div>`;
+      <button class="icon-btn" data-t="close" data-fx="close" aria-label="Fermer">${X}</button></div><div class="t-page enter">${PAGES[page]()}</div>`;
   }
 
   function go(p) {
@@ -66,6 +67,7 @@ export function setupTutorial(el, { store, check, paste, save, close, demo, near
 
   async function keep(k) {
     await save(k);
+    play('ok');
     go(LAST);
   }
 
@@ -110,6 +112,12 @@ export function setupTutorial(el, { store, check, paste, save, close, demo, near
       const saved = +store.get('tuto', '0');
       page = saved > 0 && saved < LAST ? saved : 0;
       render();
+    },
+    /** Retour d'Android : page précédente, ou faux s'il faut refermer le tutoriel. */
+    back() {
+      if (!page || page === LAST) return false;
+      go(page - 1);
+      return true;
     },
   };
 }

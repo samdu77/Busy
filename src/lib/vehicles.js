@@ -694,6 +694,17 @@ class Vehicle {
     return this.shown;
   }
 
+  /** Entre quels arrêts se trouve-t-il ? `part` : 0 à l'arrêt quitté, 1 au suivant. */
+  between(t) {
+    const s = this.shown ?? this.abscissa(t);
+    const S = this.route ? this.route.stops : [];
+    if (s === null || S.length < 2) return null;
+    let i = 0;
+    while (i < S.length - 2 && S[i + 1].s <= s) i++;
+    const a = S[i], b = S[i + 1];
+    return { from: a.stop, to: b.stop, part: Math.max(0, Math.min(1, (s - a.s) / (b.s - a.s || 1))) };
+  }
+
   /** Points du trajet à `offsets` mètres devant (+) ou derrière (−) l'abscisse `s`. */
   place(s, offsets) { return offsets.map((o) => pointBeyond(this.route, s + o)); }
 

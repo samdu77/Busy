@@ -9,14 +9,19 @@
 <body>
   <div id="map"></div>
 
+  <div id="results" class="results" hidden></div>
+
   <header id="top">
     <div class="search" id="search">
-      <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Ligne, arrêt, gare…">
+      <button id="q-back" class="icon-btn" aria-label="Rechercher">
+        <svg class="ico glass" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <svg class="ico arrow" viewBox="0 0 24 24"><path d="M20 12H5m6-7-7 7 7 7"/></svg>
+      </button>
+      <input id="q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Ligne, arrêt, gare…" aria-label="Ligne, arrêt ou gare">
       <button id="q-clear" class="icon-btn" aria-label="Effacer" hidden><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-      <button id="settings-btn" class="icon-btn" aria-label="Réglages"><svg class="ico" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+      <button id="settings-btn" class="icon-btn" data-fx="open" aria-label="Réglages"><svg class="ico" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
     </div>
-    <button id="route-btn" class="route-btn" aria-label="Itinéraire">
+    <button id="route-btn" class="route-btn" data-fx="open" aria-label="Itinéraire">
       <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/></svg>
       <span>Itinéraire</span>
     </button>
@@ -24,34 +29,34 @@
 
   <section id="guide" class="guide" hidden aria-live="polite"></section>
 
-  <div id="results" class="card results" hidden></div>
-
   <button id="locate" class="fab" aria-label="Ma position">
     <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
   </button>
 
   <section id="band" class="card band">
-    <button id="band-handle" class="handle" aria-label="Agrandir"><i></i></button>
-    <div id="band-head" class="band-head"></div>
+    <div id="band-top" class="band-top">
+      <button id="band-handle" class="handle" data-fx="none" aria-label="Agrandir ou réduire"><i></i></button>
+      <div id="band-head" class="band-head"></div>
+    </div>
     <div id="band-body" class="band-body"></div>
   </section>
 
-  <section id="route" class="card panel" hidden>
+  <section id="route" class="panel" hidden>
     <div class="panel-head">
       <h2>Itinéraire</h2>
-      <button class="icon-btn" data-close aria-label="Fermer"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      <button class="icon-btn" data-close data-fx="close" aria-label="Fermer"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="od">
       <div class="od-dots"><i></i><b></b><i class="sq"></i></div>
       <div class="od-fields">
-        <input id="from" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Départ">
-        <input id="to" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Arrivée">
+        <input id="from" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Départ" aria-label="Départ">
+        <input id="to" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Arrivée" aria-label="Arrivée">
       </div>
       <button id="swap" class="icon-btn" aria-label="Inverser"><svg class="ico" viewBox="0 0 24 24"><path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3"/></svg></button>
     </div>
     <div class="when">
       <div class="seg" id="when-seg">
-        <button data-when="now" class="on">Maintenant</button>
+        <button data-when="now">Maintenant</button>
         <button data-when="dep">Partir à</button>
         <button data-when="arr">Arriver à</button>
       </div>
@@ -64,33 +69,41 @@
     <div id="route-list" class="panel-body"></div>
   </section>
 
-  <section id="settings" class="card panel" hidden>
+  <section id="settings" class="panel" hidden>
     <div class="panel-head">
       <h2>Réglages</h2>
-      <button class="icon-btn" data-close aria-label="Fermer"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      <button class="icon-btn" data-close data-fx="close" aria-label="Fermer"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="panel-body">
       <label class="label" for="key">Clé Île-de-France Mobilités (PRIM)</label>
       <div class="row">
-        <input id="key" type="password" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Colle ta clé ici">
-        <button id="key-save" class="btn primary">Enregistrer</button>
+        <input id="key" class="field" type="password" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Colle ta clé ici">
+        <button id="key-save" class="btn primary" data-fx="none">Enregistrer</button>
       </div>
-      <button id="tuto-btn" class="btn wide gap">Comment obtenir ma clé ?</button>
-      <label class="label">Apparence</label>
+      <button id="tuto-btn" class="btn wide gap" data-fx="open">Comment obtenir ma clé ?</button>
+
+      <h3 class="label">Sons et vibrations</h3>
+      <div class="group">
+        <button class="opt" id="opt-sound" role="switch" data-fx="none"><span><b>Sons</b><small>Muets quand le téléphone est en silencieux</small></span><i class="sw"></i></button>
+        <button class="opt" id="opt-touch" role="switch" data-fx="none"><span><b>Vibrations</b><small>Boutons et alertes du guidage</small></span><i class="sw"></i></button>
+      </div>
+
+      <h3 class="label">Apparence</h3>
       <div class="seg" id="theme-seg">
         <button data-theme-pref="auto">Auto</button>
         <button data-theme-pref="dark">Sombre</button>
         <button data-theme-pref="light">Clair</button>
       </div>
-      <label class="label">Découvrir</label>
+
+      <h3 class="label">Découvrir</h3>
       <button id="demo-btn" class="btn wide">Lancer la démo (données fictives)</button>
       <p class="note small">Horaires : Île-de-France Mobilités (PRIM). Fond de carte : OpenStreetMap, OpenFreeMap. La position des véhicules est estimée à partir des prochains passages en temps réel : Île-de-France Mobilités ne publie pas leur position GPS.</p>
     </div>
   </section>
 
-  <section id="tuto" class="card panel tuto" hidden></section>
+  <section id="tuto" class="panel tuto" hidden></section>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

@@ -29,6 +29,11 @@ export class MapView {
     });
     this.map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
     this.ready = new Promise((res) => this.map.once('style.load', () => { this.setup(); res(); }));
+    // Les mentions légales s'affichent en entier, puis se replient derrière le bouton « i ».
+    setTimeout(() => {
+      const el = this.map.getContainer().querySelector('.maplibregl-ctrl-attrib');
+      if (el) { el.classList.remove('maplibregl-compact-show'); el.removeAttribute('open'); }
+    }, 7000);
   }
 
   setup() {
