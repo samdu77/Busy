@@ -83,12 +83,34 @@ class Heap {
 
 const DENSIFY = 60; // m : pas maximal entre deux nœuds
 const STITCH = 60; // m : raccord des bouts de tracés disjoints
+const AGAINST = 1.12; // surcoût pour parcourir un tracé à contresens (rues à sens unique)
+const SNAP = 60; // m : écart maximal entre un arrêt et les tracés qui le desservent
 
-/** Construit un graphe non orienté à partir des polylignes du tracé. */
+/** Relie deux nœuds. `ca` et `cb` : coût du trajet a → b et b → a (la longueur, à peu de chose près). */
+function link(graph, a, b, w, ca, cb) {
+  if (a === b) return;
+  const { adj } = graph;
+  const known = adj[a].find((e) => e.to === b);
+  if (known) {
+    // Tracé dessiné dans les deux sens : aucun des deux n'est pénalisé.
+    const back = adj[b].find((e) => e.to === a);
+    known.c = back.rc = Math.min(known.c, ca);
+    known.rc = back.c = Math.min(known.rc, cb);
+    return;
+  }
+  adj[a].push({ to: b, w, c: ca, rc: cb });
+  adj[b].push({ to: a, w, c: cb, rc: ca });
+}
+
+/**
+ * Construit un graphe à partir des polylignes du tracé. Chaque tronçon se parcourt dans
+ * les deux sens, avec une préférence pour le sens dans lequel il est dessiné.
+ */
 export function buildGraph(lines) {
-  const coords = [];
-  const adj = [];
+  const graph = { coords: [], adj: [], segs: [] };
+  const { coords, adj, segs } = graph;
   const index = new Map();
+  const drawn = new Map(); // tronçon → polylignes qui l'empruntent
   const owner = [];
   const node = (c, lineId) => {
     const key = c[0].toFixed(5) + ',' + c[1].toFixed(5);
@@ -102,13 +124,6 @@ export function buildGraph(lines) {
     }
     return i;
   };
-  const link = (a, b) => {
-    if (a === b) return;
-    for (const e of adj[a]) if (e.to === b) return;
-    const w = dist(coords[a], coords[b]);
-    adj[a].push({ to: b, w });
-    adj[b].push({ to: a, w });
-  };
   const ends = [];
   lines.forEach((line, li) => {
     let prev = node(line[0], li);
@@ -120,7 +135,17 @@ export function buildGraph(lines) {
       const steps = Math.max(1, Math.ceil(d / DENSIFY));
       for (let s = 1; s <= steps; s++) {
         const n = node(s === steps ? b : lerp(a, b, s / steps), li);
-        link(prev, n);
+        if (n !== prev) {
+          const w = dist(coords[prev], coords[n]);
+          link(graph, prev, n, w, w, w * AGAINST);
+          const key = prev < n ? prev + ',' + n : n + ',' + prev;
+          const seg = drawn.get(key);
+          if (seg) { if (!seg[2].includes(li)) seg[2].push(li); } else {
+            const fresh = [prev, n, [li]];
+            drawn.set(key, fresh);
+            segs.push(fresh);
+          }
+        }
         prev = n;
       }
     }
@@ -137,87 +162,147 @@ export function buildGraph(lines) {
       const d = dist(coords[i], coords[e]);
       if (d < bd) { bd = d; best = i; }
     }
-    if (best >= 0) link(e, best);
+    if (best >= 0) link(graph, e, best, bd, bd, bd);
   }
-  return { coords, adj };
+  return graph;
 }
 
-export function nearestNode(graph, pt) {
-  let best = -1, bd = Infinity;
-  const k = Math.cos(rad(pt[1]));
-  const c = graph.coords;
-  for (let i = 0; i < c.length; i++) {
-    const dx = (c[i][0] - pt[0]) * k;
-    const dy = c[i][1] - pt[1];
-    const d = dx * dx + dy * dy;
-    if (d < bd) { bd = d; best = i; }
+/**
+ * Pose un arrêt sur le tracé : un nœud à l'endroit exact, sur chaque polyligne qui passe
+ * devant (aller, retour, variantes). On peut changer de polyligne à cet endroit.
+ * @returns nœuds, du plus proche au plus éloigné
+ */
+export function snapPoint(graph, pt) {
+  const { coords, adj, segs } = graph;
+  const kx = Math.cos(rad(pt[1])) * rad(R), ky = rad(R);
+  const nearest = (reach) => {
+    const best = new Map(); // polyligne → meilleur tronçon
+    for (let k = 0; k < segs.length; k++) {
+      const [a, b, lis] = segs[k];
+      const ax = (coords[a][0] - pt[0]) * kx, ay = (coords[a][1] - pt[1]) * ky;
+      if (Math.abs(ax) > reach || Math.abs(ay) > reach) continue;
+      const dx = (coords[b][0] - coords[a][0]) * kx, dy = (coords[b][1] - coords[a][1]) * ky;
+      const l2 = dx * dx + dy * dy;
+      const t = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+      const d = Math.hypot(ax + t * dx, ay + t * dy);
+      for (const li of lis) if (!best.has(li) || d < best.get(li).d) best.set(li, { d, k, t });
+    }
+    return [...best.values()].sort((x, y) => x.d - y.d);
+  };
+  const close = nearest(SNAP + DENSIFY + 10); // les tronçons font au plus DENSIFY mètres
+  const all = close.length && close[0].d < SNAP ? close : nearest(Infinity);
+  const nodes = [];
+  const cut = new Set();
+  for (const x of all) {
+    if (x !== all[0] && (x.d > SNAP || x.d > all[0].d + 30)) break;
+    if (cut.has(x.k)) continue; // tronçon commun à plusieurs polylignes
+    cut.add(x.k);
+    const { k, t } = x;
+    const [a, b, lis] = segs[k];
+    const w = dist(coords[a], coords[b]);
+    let n;
+    if (t * w < 1) n = a;
+    else if ((1 - t) * w < 1) n = b;
+    else {
+      n = coords.length;
+      coords.push(lerp(coords[a], coords[b], t));
+      adj.push([]);
+      const e = adj[a].find((y) => y.to === b);
+      const out = e ? e.c / e.w : 1, back = e ? e.rc / e.w : 1;
+      adj[a] = adj[a].filter((y) => y.to !== b);
+      adj[b] = adj[b].filter((y) => y.to !== a);
+      link(graph, a, n, t * w, t * w * out, t * w * back);
+      link(graph, n, b, (1 - t) * w, (1 - t) * w * out, (1 - t) * w * back);
+      segs[k] = [a, n, lis];
+      segs.push([n, b, lis]);
+    }
+    if (!nodes.includes(n)) nodes.push(n);
   }
-  return best;
+  for (let i = 1; i < nodes.length; i++) {
+    const w = dist(coords[nodes[0]], coords[nodes[i]]);
+    link(graph, nodes[0], nodes[i], w, w + 15, w + 15);
+  }
+  return nodes;
 }
 
-/** Plus courts chemins depuis `src` : next[i] = prochain nœud vers src. */
+/**
+ * Meilleurs chemins vers `src` : next[i] = prochain nœud en allant vers src,
+ * d[i] = longueur de ce chemin (m).
+ */
 export function shortestTree(graph, src) {
   const n = graph.coords.length;
+  const cost = new Float64Array(n).fill(Infinity);
   const d = new Float64Array(n).fill(Infinity);
   const next = new Int32Array(n).fill(-1);
   const heap = new Heap();
-  d[src] = 0;
+  cost[src] = d[src] = 0;
   heap.push(0, src);
   while (heap.size) {
-    const [du, u] = heap.pop();
-    if (du > d[u]) continue;
+    const [cu, u] = heap.pop();
+    if (cu > cost[u]) continue;
     for (const e of graph.adj[u]) {
-      const nd = du + e.w;
-      if (nd < d[e.to]) {
-        d[e.to] = nd;
+      const nc = cu + e.rc; // le véhicule roule de e.to vers u
+      if (nc < cost[e.to]) {
+        cost[e.to] = nc;
+        d[e.to] = d[u] + e.w;
         next[e.to] = u;
-        heap.push(nd, e.to);
+        heap.push(nc, e.to);
       }
     }
   }
   return { d, next, src };
 }
 
-/**
- * Chemin d'un véhicule qui passe par le nœud `s` en allant vers la racine de `tree`.
- * Renvoie la polyligne (amont + aval) et l'abscisse de `s` dessus.
- */
-export function pathThrough(graph, tree, s, upMax, downMax) {
-  const c = graph.coords;
-  const up = [];
-  let cur = s, prev = -1, acc = 0;
-  while (acc < upMax) {
-    let best = -1, bestScore = -Infinity, bw = 0;
-    for (const e of graph.adj[cur]) {
-      if (tree.next[e.to] !== cur || e.to === prev) continue;
-      let score = 0;
-      if (prev >= 0) {
-        const b1 = bearing(c[prev], c[cur]);
-        const b2 = bearing(c[cur], c[e.to]);
-        const diff = Math.abs(((b2 - b1 + 540) % 360) - 180);
-        score = -diff;
-      }
-      if (score > bestScore) { bestScore = score; best = e.to; bw = e.w; }
+/** Meilleur chemin de `a` à `b` (liste de nœuds), ou null au-delà de `limit` mètres. */
+export function graphPath(graph, a, b, limit = Infinity) {
+  if (a === b) return [a];
+  const cost = new Map([[a, 0]]);
+  const from = new Map();
+  const heap = new Heap();
+  heap.push(0, a);
+  while (heap.size) {
+    const [cu, u] = heap.pop();
+    if (u === b) {
+      const out = [b];
+      while (out[out.length - 1] !== a) out.push(from.get(out[out.length - 1]));
+      return out.reverse();
     }
-    if (best < 0) break;
-    up.push(best);
-    acc += bw;
-    prev = cur;
-    cur = best;
+    if (cu > cost.get(u) || cu > limit) continue;
+    for (const e of graph.adj[u]) {
+      const nc = cu + e.c;
+      if (nc < (cost.get(e.to) ?? Infinity)) {
+        cost.set(e.to, nc);
+        from.set(e.to, u);
+        heap.push(nc, e.to);
+      }
+    }
   }
-  const down = [];
-  cur = s; acc = 0;
-  while (tree.next[cur] >= 0 && acc < downMax) {
-    const nx = tree.next[cur];
-    acc += tree.d[cur] - tree.d[nx];
-    down.push(nx);
-    cur = nx;
-  }
-  const nodes = [...up.reverse(), s, ...down];
-  const pts = nodes.map((i) => c[i]);
+  return null;
+}
+
+/** Polyligne à longueurs cumulées, prête pour pointAt. */
+export function measured(pts) {
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + dist(pts[i - 1], pts[i]));
-  return { pts, cum, s0: cum[up.length] };
+  return { pts, cum };
+}
+
+/** Abscisse du point du tracé le plus proche de `pos`, et écart (m). `near` départage les boucles. */
+export function projectOn(path, pos, near = null) {
+  const { pts, cum } = path;
+  const kx = Math.cos(rad(pos[1])) * rad(R), ky = rad(R);
+  let best = { s: 0, off: Infinity }, score = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const ax = (pts[i - 1][0] - pos[0]) * kx, ay = (pts[i - 1][1] - pos[1]) * ky;
+    const dx = (pts[i][0] - pts[i - 1][0]) * kx, dy = (pts[i][1] - pts[i - 1][1]) * ky;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+    const off = Math.hypot(ax + t * dx, ay + t * dy);
+    const s = cum[i - 1] + (cum[i] - cum[i - 1]) * t;
+    const sc = off + (near === null ? 0 : Math.abs(s - near) * 0.1);
+    if (sc < score) { score = sc; best = { s, off }; }
+  }
+  return best;
 }
 
 /** Point et cap à l'abscisse `s` d'une polyligne à longueurs cumulées. */

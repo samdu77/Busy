@@ -15,7 +15,9 @@ export class KeyError extends Error {}
 
 let apiKey = '';
 const lineCache = new Map();
-let lineQueryWorks = null; // null = pas encore essayé
+// API donnant d'un coup les passages de toute une ligne, par ordre de préférence.
+const LINE_SOURCES = ['line-query', 'estimated-timetable'];
+const retryAt = new Map(); // API en échec → heure à partir de laquelle la réessayer
 let siriBlocked = false; // l'API prochains passages refuse cette clé : on passe par le calculateur
 
 const enc = encodeURIComponent;
@@ -82,7 +84,11 @@ async function odsTrace(lineId) {
 
 export const prim = {
   demo: false,
-  setKey(k) { apiKey = (k || '').trim(); },
+  setKey(k) {
+    apiKey = (k || '').trim();
+    retryAt.clear();
+    siriBlocked = false;
+  },
   hasKey() { return !!apiKey; },
 
   /** Recherche d'arrêts et de lignes pour la barre du haut. */
@@ -147,43 +153,48 @@ export const prim = {
     return list;
   },
 
-  /** Passages à plusieurs arrêts d'une ligne, pour estimer où sont les véhicules. */
+  /**
+   * Passages de tous les véhicules d'une ligne, pour estimer où ils sont.
+   * @returns {calls, asked, every} asked : arrêts interrogés (null si toute la ligne est couverte) ;
+   *          every : délai conseillé avant la prochaine mise à jour (ms)
+   */
   async lineCalls(lineId, model, mustStopId) {
-    if (lineQueryWorks !== false) {
+    for (const source of LINE_SOURCES) {
+      if (Date.now() < (retryAt.get(source) || 0)) continue;
       try {
-        const calls = parseSiri(await call(`${BASE}/line-query${qs({ LineRef: lineRefOf(lineId) })}`));
-        const usable = calls.filter((c) => !c.cancelled).map((c) => ({ ...c, time: c.arrival }));
-        if (usable.some((c) => matchStop(model, c.stopRef, c.stopName))) {
-          lineQueryWorks = true;
-          return usable;
-        }
-        if (lineQueryWorks === null) lineQueryWorks = false;
-      } catch {
-        lineQueryWorks = false; // API non ouverte pour cette clé : on interroge les arrêts un par un
+        const all = parseSiri(await call(`${BASE}/${source}${qs({ LineRef: lineRefOf(lineId) })}`));
+        const calls = all.filter((c) => !c.lineId || c.lineId === lineId);
+        if (all.length > 2 * calls.length + 200) retryAt.set(source, Infinity); // répond pour tout le réseau : trop lourd
+        if (calls.some((c) => matchStop(model, c.stopRef, c.stopName))) return { calls, asked: null, every: calls.length > 600 ? 45_000 : 30_000 };
+      } catch (e) {
+        // API non ouverte pour cette clé, quota atteint ou panne : on réessaiera plus tard.
+        retryAt.set(source, Date.now() + (e instanceof KeyError || e.status === 429 ? 30 : 3) * 60_000);
       }
     }
-    const stops = sampleStops(model, 12, mustStopId);
+    // Sinon, quelques arrêts bien répartis. Peu et pas souvent : le quota d'une clé est limité.
+    const stops = sampleStops(model, 8, mustStopId);
     const calls = [];
     let ok = 0;
     let lastError = null;
-    const collect = async (fetcher, list) => {
-      for (let i = 0; i < list.length; i += 4) {
-        const res = await Promise.allSettled(list.slice(i, i + 4).map((s) => fetcher(s.id, lineId)));
+    const collect = async (fetcher) => {
+      for (let i = 0; i < stops.length; i += 4) {
+        const res = await Promise.allSettled(stops.slice(i, i + 4).map((s) => fetcher(s.id, lineId)));
         res.forEach((r, k) => {
           if (r.status === 'rejected') { lastError = r.reason; return; }
           ok++;
           for (const c of r.value) {
-            if (c.cancelled || (c.lineId && c.lineId !== lineId)) continue;
-            calls.push({ ...c, stopId: list[i + k].id, time: c.arrival });
+            if (c.lineId && c.lineId !== lineId) continue;
+            calls.push({ ...c, stopId: stops[i + k].id });
           }
         });
-        if (i + 4 < list.length) await sleep(200);
+        if (i + 4 < stops.length) await sleep(200);
       }
     };
-    if (!siriBlocked) await collect(siri, stops);
-    if (!ok) await collect(navDepartures, stops.slice(0, 8));
+    if (!siriBlocked) await collect(siri);
+    const live = calls.length > 0;
+    if (!live) await collect(navDepartures);
     if (!ok && stops.length) throw lastError || new Error('Temps réel indisponible');
-    return calls;
+    return { calls, asked: new Set(stops.map((s) => s.id)), every: live ? 60_000 : 150_000 };
   },
 
   /** Teste une clé sans l'enregistrer : 'ok', 'refused' ou 'network'. */

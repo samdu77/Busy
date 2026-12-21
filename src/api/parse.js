@@ -108,15 +108,21 @@ export function parseLineStops(pages) {
   for (const json of pages) {
     for (const sp of arr(json && json.stop_points)) {
       const sa = sp.stop_area || sp;
-      const c = coordOf(sa) || coordOf(sp);
+      const c = coordOf(sp) || coordOf(sa);
       if (!c || !sa.id) continue;
       let a = areas.get(sa.id);
       if (!a) {
-        a = { id: sa.id, name: sa.name || sp.name || '', lon: c[0], lat: c[1], pointIds: [] };
+        a = { id: sa.id, name: sa.name || sp.name || '', lon: 0, lat: 0, pointIds: [], points: [] };
         areas.set(sa.id, a);
       }
+      a.points.push({ id: sp.id || sa.id, lon: c[0], lat: c[1] });
       if (sp.id && sp.id !== sa.id) a.pointIds.push(sp.id);
     }
+  }
+  // Un pôle d'échange peut être très étendu : l'arrêt se place au milieu des quais de cette ligne.
+  for (const a of areas.values()) {
+    a.lon = a.points.reduce((t, p) => t + p.lon, 0) / a.points.length;
+    a.lat = a.points.reduce((t, p) => t + p.lat, 0) / a.points.length;
   }
   return [...areas.values()];
 }
@@ -142,7 +148,7 @@ const cleanDir = (s) => String(s || '').replace(/\s*\([^)]*\)\s*$/, '');
 export function parseSiri(json) {
   const sd = (json && json.Siri && json.Siri.ServiceDelivery) || (json && json.ServiceDelivery) || {};
   const out = [];
-  const mk = (j, c, stopRef) => {
+  const mk = (j, c, stopRef, recorded) => {
     const dep = Date.parse(c.ExpectedDepartureTime || c.ExpectedArrivalTime || c.AimedDepartureTime || c.AimedArrivalTime || '');
     const arrT = Date.parse(c.ExpectedArrivalTime || c.ExpectedDepartureTime || c.AimedArrivalTime || c.AimedDepartureTime || '');
     if (!isFinite(dep)) return;
@@ -155,13 +161,17 @@ export function parseSiri(json) {
       lineId: lineIdOfRef(lineRef),
       destName: val(c.DestinationDisplay) || val(j.DestinationName) || val(j.DirectionName),
       destRef: val(j.DestinationRef),
+      originRef: val(j.OriginRef),
+      originName: val(j.OriginName),
       stopRef,
       stopName: val(c.StopPointName),
       platform: val(c.ArrivalPlatformName) || val(c.DeparturePlatformName),
       note: val(j.JourneyNote),
       time: dep,
       arrival: arrT,
-      atStop: c.VehicleAtStop === true || c.VehicleAtStop === 'true',
+      atStop: c.VehicleAtStop === true || c.VehicleAtStop === 'true' || /quai|l'arr[êe]t/i.test(val(c.ArrivalProximityText)),
+      approach: /approche/i.test(val(c.ArrivalProximityText)),
+      recorded: Date.parse(j.RecordedAtTime || recorded || '') || 0,
       cancelled: status === 'cancelled',
       realtime: !!(c.ExpectedDepartureTime || c.ExpectedArrivalTime),
     });
@@ -170,7 +180,7 @@ export function parseSiri(json) {
     for (const v of arr(del.MonitoredStopVisit)) {
       const j = v.MonitoredVehicleJourney || {};
       const c = j.MonitoredCall || {};
-      mk(j, c, val(v.MonitoringRef) || val(c.StopPointRef));
+      mk(j, c, val(v.MonitoringRef) || val(c.StopPointRef), v.RecordedAtTime);
     }
   }
   for (const del of arr(sd.EstimatedTimetableDelivery)) {
@@ -181,7 +191,24 @@ export function parseSiri(json) {
       }
     }
   }
-  return out;
+  return withoutCopies(out);
+}
+
+/**
+ * Depuis décembre 2026, chaque course SNCF (RER, Transilien) est publiée deux fois sous le même
+ * identifiant : « SNCF:… », suivie en temps réel, et « SNCF_MAGENTA_PRD:… », copie de l'horaire
+ * de la veille. On garde celle mise à jour le plus récemment.
+ */
+function withoutCopies(calls) {
+  const root = (c) => c.journeyId.slice(c.journeyId.indexOf(':') + 1);
+  const best = new Map(); // course → source retenue
+  for (const c of calls) {
+    if (!c.journeyId.includes(':')) continue;
+    const k = c.lineRef + '|' + root(c), cur = best.get(k);
+    const rank = c.recorded - (/_PRD:/.test(c.journeyId) ? 1 : 0); // à égalité, pas la copie
+    if (!cur || rank > cur.rank) best.set(k, { id: c.journeyId, rank });
+  }
+  return calls.filter((c) => !c.journeyId.includes(':') || best.get(c.lineRef + '|' + root(c)).id === c.journeyId);
 }
 
 /** Départs Navitia (horaires théoriques ou temps réel selon data_freshness). */

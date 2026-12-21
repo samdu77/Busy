@@ -1,6 +1,6 @@
 // Mode démo : lignes et horaires FICTIFS, pour découvrir l'appli sans clé PRIM.
 import { dist, lerp, norm } from '../lib/geo.js';
-import { SPEED } from '../lib/vehicles.js';
+import { legTime } from '../lib/vehicles.js';
 
 const DEFS = [
   {
@@ -37,7 +37,9 @@ function build(def) {
     stops.push({ id: `stop_area:DEMO:${def.code}${k + 1}`, name: `Démo ${def.code} – arrêt ${k + 1}`, lon: p[0], lat: p[1], pointIds: [], s });
   }
   const line = { id: def.id, code: def.code, name: def.name, color: def.color, textColor: '#FFFFFF', mode: def.mode, network: 'Démo' };
-  return { def, line, stops, total, speed: SPEED[def.mode] };
+  // Heure de passage à chaque arrêt, en secondes depuis le terminus de départ.
+  const leg = legTime(def.mode, total / (def.n - 1));
+  return { def, line, stops, total, leg };
 }
 
 const LINES = DEFS.map(build);
@@ -45,20 +47,23 @@ const byLine = new Map(LINES.map((l) => [l.line.id, l]));
 const stopIndex = new Map();
 for (const l of LINES) for (const s of l.stops) stopIndex.set(s.id, { l, s });
 
-/** Passages fictifs mais cohérents : un départ de chaque terminus toutes les `headway` secondes. */
+/**
+ * Passages fictifs mais cohérents : un départ de chaque terminus toutes les `headway` secondes.
+ * Comme à la RATP, l'identifiant de course est propre à chaque arrêt : il ne suit pas le véhicule.
+ */
 function passages(l, s, now, count = 4) {
   const out = [];
   const H = l.def.headway * 1000;
+  const i = l.stops.indexOf(s), last = l.stops.length - 1;
   for (const dir of [0, 1]) {
-    const travel = ((dir === 0 ? s.s : l.total - s.s) / l.speed) * 1000;
-    const dest = dir === 0 ? l.stops[l.stops.length - 1] : l.stops[0];
+    const dest = dir === 0 ? l.stops[last] : l.stops[0];
     if (dest === s) continue;
-    const offset = travel + (dir ? H / 2 : 0);
+    const offset = (dir === 0 ? i : last - i) * l.leg * 1000 + (dir ? H / 2 : 0);
     let k = Math.ceil((now - offset) / H);
-    for (let i = 0; i < count; i++, k++) {
+    for (let n = 0; n < count; n++, k++) {
       const time = k * H + offset;
       out.push({
-        journeyId: `${l.line.id}-${dir}-${k}`, lineId: l.line.id, line: l.line, destName: dest.name, destRef: dest.id,
+        journeyId: `${l.line.id}-${dir ? 'R' : 'A'}-${k + ((i * 7) % 5)}`, lineId: l.line.id, line: l.line, destName: dest.name, destRef: dest.id,
         stopRef: s.id, stopId: s.id, stopName: s.name, platform: '', note: '', time, arrival: time,
         atStop: time - now < 8000, cancelled: false, realtime: true,
       });
@@ -105,7 +110,7 @@ export const demo = {
   async lineCalls(lineId) {
     const l = byLine.get(lineId);
     const now = Date.now();
-    return l.stops.flatMap((s) => passages(l, s, now, 2));
+    return { calls: l.stops.flatMap((s) => passages(l, s, now, 3)), asked: null, every: 10_000 };
   },
 
   async journeys(from, to, when = { mode: 'now' }) {
@@ -115,7 +120,8 @@ export const demo = {
     if (a === b) return [];
     const w1 = Math.round(dist([from.lon, from.lat], [a.lon, a.lat]) / 1.2);
     const w2 = Math.round(dist([to.lon, to.lat], [b.lon, b.lat]) / 1.2);
-    const ride = Math.round(Math.abs(b.s - a.s) / l.speed);
+    const hops = (s) => Math.abs(l.stops.indexOf(s) - l.stops.indexOf(a));
+    const ride = Math.round(hops(b) * l.leg);
     const total = (w1 + ride + w2) * 1000;
     const last = l.stops[l.stops.length - 1].id;
     const arrive = when.mode === 'arr';
@@ -133,7 +139,7 @@ export const demo = {
           { kind: 'walk', duration: w1, dep: t0, arr: dep.time, from: from.name, to: a.name, coords: [[from.lon, from.lat], [a.lon, a.lat]] },
           {
             kind: 'pt', duration: ride, dep: dep.time, arr: t1, from: a.name, to: b.name, coords: mid.map((s) => [s.lon, s.lat]), direction: dep.destName, stops: mid.length - 1, line: l.line, fromId: a.id,
-            stopList: mid.map((s) => ({ name: s.name, lon: s.lon, lat: s.lat, arr: dep.time + (Math.abs(s.s - a.s) / l.speed) * 1000 })),
+            stopList: mid.map((s) => ({ name: s.name, lon: s.lon, lat: s.lat, arr: dep.time + hops(s) * l.leg * 1000 })),
           },
           { kind: 'walk', duration: w2, dep: t1, arr: t1 + w2 * 1000, from: b.name, to: to.name, coords: [[b.lon, b.lat], [to.lon, to.lat]] },
         ],

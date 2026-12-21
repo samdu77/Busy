@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dist, buildGraph, nearestNode, shortestTree, pathThrough, pointAt, toLines, spread } from '../src/lib/geo.js';
-import { buildLineModel, estimateVehicles, matchStop, sampleStops } from '../src/lib/vehicles.js';
+import { dist, buildGraph, snapPoint, shortestTree, graphPath, measured, projectOn, pointAt, toLines, spread } from '../src/lib/geo.js';
+import { buildLineModel, estimateVehicles, Fleet, matchStop, sampleStops, align, smoothTimes, motion, legTime } from '../src/lib/vehicles.js';
 import { parseSiri, parseJourneys, parsePtObjects, parseLineStops, parseDepartures, monitoringRefOf, lineRefOf, lineIdOfRef, modeOf, normLine, navitiaTime, toNavitiaTime } from '../src/api/parse.js';
 import { buildSteps, status, advance, matchDeparture, lookAhead } from '../src/lib/guide.js';
 import { demo } from '../src/api/demo.js';
+import { prim } from '../src/api/prim.js';
 
 // Ligne en Y : tronc A→B puis deux branches B→C et B→D.
 const trunk = [[2.30, 48.85], [2.32, 48.85], [2.34, 48.85]];
@@ -19,77 +20,160 @@ const stops = [
 
 test('graphe : branches raccordées et plus court chemin', () => {
   const g = buildGraph([trunk, brC, brD]);
-  const a = nearestNode(g, [2.30, 48.85]);
-  const d = nearestNode(g, [2.38, 48.83]);
+  const [a] = snapPoint(g, [2.30, 48.85]);
+  const [d] = snapPoint(g, [2.38, 48.83]);
   const t = shortestTree(g, d);
   const straight = dist([2.30, 48.85], [2.34, 48.85]) + dist([2.34, 48.85], [2.36, 48.84]) + dist([2.36, 48.84], [2.38, 48.83]);
   assert.ok(isFinite(t.d[a]), 'la branche D doit être atteignable');
   assert.ok(Math.abs(t.d[a] - straight) < 60, `distance ${t.d[a]} ≈ ${straight}`);
+  const nodes = graphPath(g, a, d);
+  assert.ok(Math.abs(measured(nodes.map((i) => g.coords[i])).cum.at(-1) - t.d[a]) < 1, 'même longueur dans les deux sens de calcul');
+  assert.equal(graphPath(g, a, d, 500), null, 'abandonne au-delà de la limite');
 });
 
-test('chemin amont/aval autour d\'un arrêt', () => {
-  const g = buildGraph([trunk, brC, brD]);
-  const s = nearestNode(g, [2.32, 48.85]);
-  const t = shortestTree(g, nearestNode(g, [2.38, 48.87]));
-  const p = pathThrough(g, t, s, 5000, 500);
-  assert.ok(p.s0 > 1300 && p.s0 < 1600, `amont limité au terminus Alpha (${p.s0})`);
-  const before = pointAt(p, p.s0 - 700).pos;
-  assert.ok(before[0] < 2.32 && before[0] > 2.30, 'en amont = côté Alpha');
-  const after = pointAt(p, p.s0 + 300).pos;
-  assert.ok(after[0] > 2.32, 'en aval = vers Charlie');
-  assert.ok(Math.abs(pointAt(p, p.s0 - 700).bearing - 90) < 5, 'cap plein est');
+test('arrêts : posés exactement sur chaque tracé qui passe devant', () => {
+  // Aller et retour dans deux rues parallèles, à 25 m l'une de l'autre.
+  const there = [[2.30, 48.85], [2.32, 48.85]], back = [[2.32, 48.84978], [2.30, 48.84978]];
+  const g = buildGraph([there, back]);
+  const nodes = snapPoint(g, [2.3071234, 48.85005]);
+  assert.equal(nodes.length, 2, 'un nœud sur chaque rue');
+  assert.ok(dist(g.coords[nodes[0]], [2.3071234, 48.85]) < 0.5, 'au plus près de l\'arrêt, pas au sommet voisin');
+  // Chaque sens prend sa rue.
+  const [w] = snapPoint(g, [2.301, 48.8499]), [e] = snapPoint(g, [2.319, 48.8499]);
+  const lat = (a, b) => { const p = graphPath(g, a, b).map((i) => g.coords[i][1]); return p[p.length >> 1]; };
+  assert.equal(lat(w, e), 48.85, 'vers l\'est : la rue du nord');
+  assert.equal(lat(e, w), 48.84978, 'vers l\'ouest : la rue du sud');
 });
 
-test('véhicules : avancent selon le temps restant avant le prochain arrêt', () => {
-  const model = buildLineModel([trunk, brC, brD], stops.map((s) => ({ ...s })));
-  const now = 1_800_000_000_000;
-  const calls = [
-    { journeyId: 'J1', stopId: 'stop_area:IDFM:2', destName: 'Charlie', destRef: 'STIF:StopPoint:Q:999:', time: now + 60_000 },
-    { journeyId: 'J1', stopId: 'stop_area:IDFM:3', destName: 'Charlie', time: now + 600_000 },
-    { journeyId: 'J2', stopRef: 'STIF:StopPoint:Q:102:', destRef: 'STIF:StopArea:SP:1:', destName: 'Alpha', time: now + 30_000 },
-    { journeyId: 'J3', stopId: 'stop_area:IDFM:2', destName: 'Inconnu', time: now + 50 * 60_000 },
-  ];
-  const vs = estimateVehicles(model, calls, now, 'bus');
-  assert.equal(vs.length, 2, 'J3 est trop loin dans le temps');
-  const j1 = vs.find((v) => v.id === 'J1');
-  const j2 = vs.find((v) => v.id === 'J2');
-  const bravo = [2.32, 48.85], charlie = [2.38, 48.87];
-
-  // Avant Bravo : la distance restante suit le temps restant.
-  const a = j1.pose(now), b = j1.pose(now + 30_000), c = j1.pose(now + 60_000);
-  assert.ok(a.pos[0] < b.pos[0] && b.pos[0] < c.pos[0], 'J1 avance vers l\'est');
-  const da = dist(a.pos, bravo), db = dist(b.pos, bravo);
-  assert.ok(Math.abs(da - 2 * db) < 40, `à mi-temps, mi-distance (${Math.round(da)} m puis ${Math.round(db)} m)`);
-  assert.ok(dist(c.pos, bravo) < 40, 'J1 est à Bravo à l\'heure annoncée');
-  assert.ok(Math.abs(a.bearing - 90) < 5, 'cap plein est');
-
-  // Pause à l'arrêt, puis arrivée à l'heure à Charlie.
-  assert.ok(dist(j1.pose(now + 70_000).pos, bravo) < 40, 'J1 marque l\'arrêt à Bravo');
-  const mid = j1.pose(now + 340_000).pos;
-  assert.ok(mid[0] > 2.33 && mid[0] < 2.37, 'J1 est entre Bravo et Charlie');
-  assert.ok(dist(j1.pose(now + 600_000).pos, charlie) < 40, 'J1 est à Charlie à l\'heure annoncée');
-  assert.equal(j1.pose(now + 600_000 + 120_000), null, 'sans nouvelle donnée, le véhicule disparaît');
-
-  // J2 va vers Alpha : il arrive de l'est.
-  const q0 = j2.pose(now);
-  assert.ok(q0.pos[0] > 2.32, 'J2 arrive de l\'est');
-  assert.ok(Math.abs(q0.bearing - 270) < 5, 'J2 roule vers l\'ouest');
+test('trajet : projection et position', () => {
+  const path = measured([[2.30, 48.85], [2.32, 48.85], [2.32, 48.86], [2.30, 48.8501]]);
+  const p = projectOn(path, [2.31, 48.8501]);
+  assert.ok(Math.abs(p.s - dist([2.30, 48.85], [2.31, 48.85])) < 2 && p.off < 15);
+  assert.ok(Math.abs(pointAt(path, 700).bearing - 90) < 1, 'cap plein est');
+  const end = path.cum.at(-1);
+  assert.ok(projectOn(path, [2.30, 48.85005], end).s > end - 20, 'dans une boucle, on reste du bon côté');
 });
 
-test('véhicules : pause aux arrêts intermédiaires en remontant la ligne', () => {
-  const model = buildLineModel([trunk, brC], stops.slice(0, 3).map((s) => ({ ...s })));
-  const now = 1_800_000_000_000;
-  // Le bus arrive à Charlie dans 15 min ; il doit passer par Bravo avant.
-  const [v] = estimateVehicles(model, [{ journeyId: 'X', stopId: 'stop_area:IDFM:3', destName: 'Gare de Charlie', time: now + 900_000 }], now, 'bus');
-  const along = v.along.map((x) => x.stop.name);
-  assert.deepEqual(along.slice(0, 3), ['Alpha', 'Bravo', 'Gare de Charlie']);
-  // Cherche un moment où il est arrêté à Bravo (position identique pendant plusieurs secondes).
-  let stopped = 0;
-  for (let t = now; t < now + 900_000; t += 1000) {
-    const p = v.pose(t).pos, q = v.pose(t + 1000).pos;
-    if (dist(p, q) < 0.5 && dist(p, [2.32, 48.85]) < 40) stopped++;
+test('appariement : garde l\'ordre et sait sauter un élément', () => {
+  const a = [10, 20, 30], b = [11, 19, 25, 31];
+  const pairs = align(3, 4, (i, j) => Math.abs(a[i] - b[j]), () => 8, () => 3);
+  assert.deepEqual(pairs, [[0, 0], [1, 1], [2, 3]]);
+});
+
+test('heures lissées : les arrondis se compensent', () => {
+  // Vrais passages toutes les 90 s, annoncés à la minute.
+  const real = [0, 90, 180, 270, 360, 450, 540];
+  const told = real.map((t) => Math.round((t + 7) / 60) * 60);
+  const x = smoothTimes(told, real.slice(1).map(() => 90), () => 18, () => 10);
+  const err = (l) => Math.sqrt(l.reduce((t, v, i) => t + (v - real[i]) ** 2, 0) / l.length);
+  assert.ok(err(x) < err(told) * 0.75, `${err(told).toFixed(1)} s → ${err(x).toFixed(1)} s`);
+});
+
+test('mouvement : accélère, roule, freine, et arrive pile à l\'heure', () => {
+  assert.equal(motion(0, 600, 60, 1), 0);
+  assert.equal(motion(60, 600, 60, 1), 600);
+  assert.ok(Math.abs(motion(30, 600, 60, 1) - 300) < 1e-6, 'symétrique');
+  const v = (u) => motion(u + 0.5, 600, 60, 1) - motion(u - 0.5, 600, 60, 1);
+  assert.ok(v(2) < v(10) && v(10) < v(30) && v(58) < v(30), 'lent au départ et à l\'arrivée');
+  for (let u = 0; u < 20; u++) assert.ok(motion(u + 1, 500, 20, 1) >= motion(u, 500, 20, 1), 'trajet trop court pour l\'accélération : jamais de recul');
+});
+
+/* Petite ligne droite de 12 arrêts, tous les 400 m, vers l'est. */
+const LINE = Array.from({ length: 12 }, (_, i) => ({ id: `stop_area:IDFM:${200 + i}`, name: `Arrêt ${String.fromCharCode(65 + i)}`, lon: 2.30 + i * 0.00546, lat: 48.85, pointIds: [] }));
+const lineModel = () => buildLineModel([[[2.299, 48.85], [2.362, 48.85]]], LINE.map((s) => ({ ...s })));
+const NOW = 1_800_000_000_000;
+const STEP = legTime('bus', dist([LINE[0].lon, 48.85], [LINE[1].lon, 48.85])); // s d'un arrêt au suivant
+
+/** Horaires façon RATP : à chaque arrêt, les 2 prochains bus, avec un compteur propre à l'arrêt. */
+function ratpFeed(starts, now, next = 2) {
+  return LINE.flatMap((s, i) => (i === LINE.length - 1 ? [] : starts
+    .map((t0) => t0 + i * STEP * 1000).filter((t) => t > now - 5000).sort((a, b) => a - b).slice(0, next)
+    .map((time, k) => ({ journeyId: `RATP:VehicleJourney::${50 + ((i * 7) % 9) + k}.A:LOC`, stopRef: `STIF:StopArea:SP:${200 + i}:`, destRef: 'STIF:StopArea:SP:211:', destName: 'Arrêt L', time, arrival: time }))));
+}
+const lonOf = (t0, t) => { // vraie longitude d'un bus parti à t0 (arrêté, ou à peu près au milieu de son trajet)
+  const n = Math.max(0, Math.min(11, (t - t0) / 1000 / STEP));
+  return LINE[0].lon + n * 0.00546;
+};
+
+test('véhicules : identifiants RATP mélangés, un seul véhicule par vrai bus', () => {
+  const starts = [NOW - 620_000, NOW - 330_000, NOW - 45_000];
+  const later = NOW + 500_000; // le suivant n'est pas encore à quai
+  const vs = estimateVehicles(lineModel(), ratpFeed([...starts, later], NOW), NOW, 'bus').filter((v) => v.pose(NOW));
+  assert.equal(vs.length, 3, 'trois bus en ligne, pas un de plus');
+  for (const t0 of starts) {
+    const near = Math.min(...vs.map((v) => dist(v.pose(NOW).pos, [lonOf(t0, NOW), 48.85])));
+    assert.ok(near < 130, `bus parti il y a ${Math.round((NOW - t0) / 1000)} s : à ${Math.round(near)} m`);
   }
-  assert.ok(stopped >= 10 && stopped <= 16, `arrêt à Bravo pendant ~15 s (${stopped} s)`);
+});
+
+test('véhicules : s\'arrêtent à chaque arrêt, à l\'heure annoncée', () => {
+  const t0 = NOW - 330_000;
+  const [v] = estimateVehicles(lineModel(), ratpFeed([t0], NOW), NOW, 'bus');
+  for (let i = 5; i < 10; i++) {
+    const t = t0 + i * STEP * 1000;
+    assert.ok(dist(v.pose(t).pos, [LINE[i].lon, 48.85]) < 3, `à l'arrêt ${i} à l'heure`);
+  }
+  let still = 0;
+  for (let t = NOW + 90_000; t < NOW + 390_000; t += 1000) if (dist(v.pose(t).pos, v.pose(t + 1000).pos) < 0.05) still++;
+  assert.ok(still > 30 && still < 80, `à l'arrêt ${still} s sur 300`);
+  assert.equal(v.nextStop(NOW).stop.name, 'Arrêt F');
+  assert.ok(Math.abs(v.pose(NOW).bearing - 90) < 1, 'roule vers l\'est');
+});
+
+test('flotte : chaque bus garde son identité et avance sans à-coup', () => {
+  const starts = [NOW - 620_000, NOW - 330_000, NOW - 45_000];
+  const fleet = new Fleet(lineModel(), 'bus');
+  let ids = null;
+  const last = new Map();
+  for (let ms = 0; ms < 330_000; ms += 100) {
+    const t = NOW + ms;
+    if (ms % 30_000 === 0) {
+      // Un retard de 25 s est annoncé en cours de route pour le deuxième bus.
+      const late = ms >= 90_000 ? 25_000 : 0;
+      fleet.update(ratpFeed([starts[0], starts[1] + late, starts[2]], t), t);
+    }
+    for (const v of fleet.vehicles) {
+      const s = v.show(t);
+      if (s === null) continue;
+      if (last.has(v.id)) {
+        const d = s - last.get(v.id);
+        assert.ok(d >= -0.01, `recul de ${(-d).toFixed(1)} m`);
+        assert.ok(d < 3, `bond de ${d.toFixed(1)} m en 0,1 s`);
+      }
+      last.set(v.id, s);
+    }
+    if (ms === 0) ids = fleet.visible(t).map((v) => v.id).sort();
+  }
+  const left = fleet.visible(NOW + 329_900).map((v) => v.id);
+  assert.equal(left.length, 2, 'le premier bus est arrivé');
+  assert.ok(left.every((id) => ids.includes(id)), 'les deux autres sont toujours les mêmes');
+});
+
+test('véhicules : terminus, origine en cours de ligne et train direct', () => {
+  const call = (id, i, min, x = {}) => ({ journeyId: `SNCF:VehicleJourney::${id}:LOC`, stopRef: `STIF:StopArea:SP:${200 + i}:`, destRef: 'STIF:StopArea:SP:211:', originRef: 'STIF:StopArea:SP:200:', time: NOW + min * 60_000 + 20_000, arrival: NOW + min * 60_000, ...x });
+  const run = (id, from, t0, x) => Array.from({ length: 12 - from }, (_, k) => call(id, from + k, t0 + k * 1.6, x));
+  const calls = [
+    ...run('part-bientot', 0, 2), // au terminus, départ dans 2 min
+    ...run('part-plus-tard', 0, 25),
+    ...run('part-du-milieu', 6, 9, { originRef: 'STIF:StopArea:SP:206:' }), // naît à l'arrêt G dans 9 min
+    ...run('omnibus', 3, 0.5),
+    call('direct', 9, 5), call('direct', 11, 8), // sans arrêt depuis l'origine
+  ];
+  const vs = estimateVehicles(lineModel(), calls, NOW, 'rer');
+  const at = (id, t = NOW) => vs.find((v) => v.id.includes(id))?.pose(t);
+  assert.ok(dist(at('part-bientot').pos, [LINE[0].lon, 48.85]) < 2, 'attend au terminus');
+  assert.equal(at('part-plus-tard') ?? null, null, 'pas encore à quai');
+  assert.equal(at('part-du-milieu') ?? null, null, 'ne vient pas de l\'amont');
+  assert.ok(dist(at('part-du-milieu', NOW + 6 * 60_000).pos, [LINE[6].lon, 48.85]) < 2, 'puis attend à sa gare de départ');
+  assert.ok(at('omnibus').pos[0] > LINE[2].lon - 1e-6 && at('omnibus').pos[0] < LINE[3].lon, 'entre les gares C et D');
+  assert.ok(at('direct').pos[0] < LINE[7].lon, 'le direct est loin en amont, pas collé à la gare précédente');
+});
+
+test('véhicules : disparaissent après le terminus, pas avant', () => {
+  const t0 = NOW - 10 * STEP * 1000;
+  const [v] = estimateVehicles(lineModel(), ratpFeed([t0], NOW), NOW, 'bus');
+  assert.ok(dist(v.pose(NOW + STEP * 1000 + 5000).pos, [LINE[11].lon, 48.85]) < 2, 'finit son trajet même si le terminus n\'est pas annoncé');
+  assert.equal(v.pose(NOW + STEP * 1000 + 90_000), null);
 });
 
 test('correspondance des arrêts par identifiant ou par nom', () => {
@@ -160,10 +244,11 @@ test('Navitia : identifiants, lignes, arrêts, départs, itinéraires', () => {
   assert.equal(o.lines[0].code, '4');
   const areas = parseLineStops([{ stop_points: [
     { id: 'stop_point:IDFM:1', name: 'A', coord: { lon: '2.1', lat: '48.1' }, stop_area: { id: 'stop_area:IDFM:9', name: 'A', coord: { lon: '2.1', lat: '48.1' } } },
-    { id: 'stop_point:IDFM:2', name: 'A', coord: { lon: '2.1', lat: '48.1' }, stop_area: { id: 'stop_area:IDFM:9', name: 'A', coord: { lon: '2.1', lat: '48.1' } } },
+    { id: 'stop_point:IDFM:2', name: 'A', coord: { lon: '2.101', lat: '48.1' }, stop_area: { id: 'stop_area:IDFM:9', name: 'A', coord: { lon: '2.1', lat: '48.1' } } },
   ] }]);
   assert.equal(areas.length, 1);
   assert.deepEqual(areas[0].pointIds, ['stop_point:IDFM:1', 'stop_point:IDFM:2']);
+  assert.ok(Math.abs(areas[0].lon - 2.1005) < 1e-9, 'au milieu des quais de la ligne, pas au centre du pôle');
   const t = navitiaTime('20261205T031500');
   assert.equal(new Date(t).getHours(), 3);
   const dep = parseDepartures({ departures: [{ display_informations: { code: '38', direction: 'Porte d\'Orléans (Paris)', color: '0064B0' }, stop_date_time: { departure_date_time: '20261205T031500', data_freshness: 'base_schedule' }, route: { line: { id: 'line:IDFM:C01083', code: '38', color: '0064B0' } } }] });
@@ -180,6 +265,17 @@ test('Navitia : identifiants, lignes, arrêts, départs, itinéraires', () => {
   assert.equal(toLines({ type: 'MultiLineString', coordinates: [[[1, 2], [3, 4]], [[5, 6]]] }).length, 1);
 });
 
+test('SIRI : une course SNCF publiée deux fois ne compte qu\'une fois', () => {
+  const j = (id, rec, time) => ({ RecordedAtTime: rec, LineRef: { value: 'STIF:Line::C01743:' }, DatedVehicleJourneyRef: { value: id }, DestinationName: [{ value: 'Robinson' }], EstimatedCalls: { EstimatedCall: [{ StopPointRef: { value: 'STIF:StopArea:SP:1:' }, ExpectedDepartureTime: time, ArrivalProximityText: { value: 'à l\'approche' } }] } });
+  const out = parseSiri({ Siri: { ServiceDelivery: { EstimatedTimetableDelivery: [{ EstimatedJourneyVersionFrame: [{ EstimatedVehicleJourney: [
+    j('SNCF_MAGENTA_PRD:VehicleJourney::abc:LOC', '2026-12-20T22:00:00Z', '2026-12-21T08:00:00Z'),
+    j('SNCF:VehicleJourney::abc:LOC', '2026-12-21T07:55:00Z', '2026-12-21T08:04:00Z'),
+    j('SNCF:VehicleJourney::def:LOC', '2026-12-21T07:55:00Z', '2026-12-21T08:10:00Z'),
+  ] }] }] } } });
+  assert.deepEqual(out.map((c) => c.journeyId), ['SNCF:VehicleJourney::abc:LOC', 'SNCF:VehicleJourney::def:LOC']);
+  assert.equal(out[0].approach, true);
+});
+
 test('mode démo : passages cohérents et véhicules en mouvement', async () => {
   const { lines } = await demo.search('');
   assert.equal(lines.length, 4);
@@ -187,7 +283,7 @@ test('mode démo : passages cohérents et véhicules en mouvement', async () => 
     const det = await demo.lineDetails(line.id);
     const model = buildLineModel(det.lines, det.stops);
     const now = Date.now();
-    const calls = await demo.lineCalls(line.id);
+    const { calls } = await demo.lineCalls(line.id);
     assert.ok(calls.every((c) => c.time >= now - 1000), 'aucun passage dans le passé');
     const vs = estimateVehicles(model, calls, now, line.mode);
     assert.ok(vs.length >= 2, `${line.code} : ${vs.length} véhicules`);
@@ -195,7 +291,7 @@ test('mode démo : passages cohérents et véhicules en mouvement', async () => 
     const moves = (v) => { const a = v.pose(now), b = v.pose(now + 40_000); return a && b && dist(a.pos, b.pos) > 20; };
     assert.ok(vs.some(moves), `${line.code} : le véhicule bouge`);
     // Voitures d'une rame : espacées comme demandé, même au-delà du terminus.
-    const [front, back] = vs[0].poses(now, [300, -300]);
+    const [front, back] = vs[0].place(vs[0].abscissa(now) ?? 0, [300, -300]);
     const gap = dist(front.pos, back.pos);
     assert.ok(gap > 300 && gap < 603, `${line.code} : voitures espacées (${Math.round(gap)} m)`);
     const deps = await demo.departures(det.stops[3].id);
@@ -263,4 +359,54 @@ test('guidage : la carte regarde vers la suite du trajet', () => {
   const p = lookAhead(path, [2.305, 48.85], 100);
   assert.ok(Math.abs(dist(p, [2.305, 48.85]) - 100) < 3 && p[0] > 2.305);
   assert.deepEqual(lookAhead(path, [2.31, 48.86], 100), [2.31, 48.86]);
+});
+
+test('PRIM : une requête pour toute la ligne, repli sur quelques arrêts si besoin', async () => {
+  const model = lineModel();
+  const real = globalThis.fetch;
+  const asked = [];
+  const passes = (now) => ({ Siri: { ServiceDelivery: { StopMonitoringDelivery: [{ MonitoredStopVisit: ratpFeed([now - 330_000], now).map((c) => ({
+    MonitoringRef: { value: c.stopRef }, MonitoredVehicleJourney: { LineRef: { value: 'STIF:Line::C01:' }, DestinationRef: { value: c.destRef }, FramedVehicleJourneyRef: { DatedVehicleJourneyRef: c.journeyId }, MonitoredCall: { ExpectedDepartureTime: new Date(c.time).toISOString() } },
+  })) }] } } });
+  let open = ['line-query'];
+  globalThis.fetch = async (url) => {
+    const path = new URL(url).pathname.split('/marketplace/')[1];
+    asked.push(path);
+    const ok = open.some((p) => path.startsWith(p));
+    return { ok, status: ok ? 200 : 403, text: async () => JSON.stringify(ok ? passes(Date.now()) : {}) };
+  };
+  try {
+    prim.setKey('cle');
+    let r = await prim.lineCalls('line:IDFM:C01', model, null);
+    assert.deepEqual(asked, ['line-query'], 'une seule requête');
+    assert.ok(r.calls.length > 5 && r.asked === null && r.every >= 30_000);
+
+    open = ['estimated-timetable'];
+    prim.setKey('cle');
+    asked.length = 0;
+    await prim.lineCalls('line:IDFM:C01', model, null);
+    await prim.lineCalls('line:IDFM:C01', model, null);
+    assert.deepEqual(asked, ['line-query', 'estimated-timetable', 'estimated-timetable'], 'une API refusée n\'est pas redemandée tout de suite');
+
+    open = ['stop-monitoring'];
+    prim.setKey('cle');
+    asked.length = 0;
+    r = await prim.lineCalls('line:IDFM:C01', model, 'stop_area:IDFM:203');
+    assert.ok(asked.length <= 10, `${asked.length} requêtes en repli`);
+    assert.ok(r.asked.has('stop_area:IDFM:203') && r.asked.size === 8 && r.every >= 60_000, 'moins souvent, et avec l\'arrêt regardé');
+  } finally {
+    globalThis.fetch = real;
+    prim.setKey('');
+  }
+});
+
+test('véhicules : horaires demandés à quelques arrêts seulement', () => {
+  const t0 = NOW - 330_000;
+  const known = new Set(['stop_area:IDFM:200', 'stop_area:IDFM:204', 'stop_area:IDFM:208', 'stop_area:IDFM:211']);
+  const feed = ratpFeed([t0, NOW + 100_000], NOW).filter((c) => known.has(c.stopRef.replace('STIF:StopArea:SP:', 'stop_area:IDFM:').slice(0, -1)));
+  const vs = estimateVehicles(lineModel(), feed, NOW, 'bus', known);
+  const v = vs.find((x) => x.pose(NOW) && x.pose(NOW).pos[0] > LINE[1].lon);
+  assert.ok(dist(v.pose(NOW).pos, [lonOf(t0, NOW), 48.85]) < 250, 'bien placé entre deux arrêts interrogés');
+  const stops = v.knots.map((k) => k.stop.name);
+  assert.ok(stops.includes('Arrêt F') && stops.includes('Arrêt G'), 'marque aussi les arrêts non interrogés');
 });

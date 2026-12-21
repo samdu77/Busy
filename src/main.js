@@ -5,7 +5,7 @@ import { StatusBar, Style } from '@capacitor/status-bar';
 import { MapView } from './map/mapview.js';
 import { prim, KeyError } from './api/prim.js';
 import { demo } from './api/demo.js';
-import { buildLineModel, estimateVehicles } from './lib/vehicles.js';
+import { buildLineModel, Fleet } from './lib/vehicles.js';
 import { shortestTree, dist, bearing } from './lib/geo.js';
 import { buildSteps, status as stepStatus, advance, matchDeparture, isFresh, lookAhead } from './lib/guide.js';
 import { setupTutorial } from './tutorial.js';
@@ -176,6 +176,7 @@ function tick() {
     const meta = s >= 3600 ? ['départ', day(S.journey.dep)].filter(Boolean).join(' ') : 'avant le départ';
     if (j.nextElementSibling.textContent !== meta) j.nextElementSibling.textContent = meta;
   }
+  if (S.line) countVehicles();
   if (S.guide) tickGuide();
 }
 
@@ -282,7 +283,7 @@ function unfocusLine() {
   S.lineToken++;
   S.line = null;
   S.vehicles = 0;
-  clearInterval(vehTimer);
+  clearTimeout(vehTimer);
   map.clearLine();
 }
 
@@ -290,7 +291,7 @@ async function focusLine(lineId, { fit = true } = {}) {
   if (!lineId) return;
   if (S.line && S.line.id === lineId) return;
   const token = ++S.lineToken;
-  clearInterval(vehTimer);
+  clearTimeout(vehTimer);
   try {
     const det = await S.api.lineDetails(lineId);
     if (token !== S.lineToken || !det.line) return;
@@ -302,37 +303,49 @@ async function focusLine(lineId, { fit = true } = {}) {
       const start = det.stops.reduce((a, s) => (dist([s.lon, s.lat], [cx, cy]) > dist([a.lon, a.lat], [cx, cy]) ? s : a));
       const tree = shortestTree(model.graph, start.node);
       det.stops.sort((a, b) => tree.d[a.node] - tree.d[b.node]);
+      // Les stations se posent exactement sur le tracé.
+      for (const s of det.stops) {
+        const c = model.graph.coords[s.node];
+        if (dist(c, [s.lon, s.lat]) < 120) [s.lon, s.lat] = c;
+      }
     }
-    S.line = { ...det.line, stops: det.stops, model };
+    S.line = { ...det.line, stops: det.stops, model, fleet: new Fleet(model, det.line.mode) };
     S.vehicles = 0;
     await map.ready;
     map.showLine(S.line, det.lines, det.stops, { fit, live: !!S.guide });
     if (S.stop) map.selectStop(S.stop, S.line.color);
     renderBand();
-    const run = () => refreshVehicles(token);
-    run();
-    vehTimer = setInterval(run, S.api.demo ? 10000 : 25000);
+    refreshVehicles(token);
   } catch (e) {
     if (token === S.lineToken) fail(e);
   }
 }
 
+/** Met à jour les véhicules, puis programme la mise à jour suivante. */
 async function refreshVehicles(token) {
-  if (document.hidden || !S.line) return;
+  clearTimeout(vehTimer);
+  if (document.hidden || !S.line || token !== S.lineToken) return;
   const line = S.line;
+  let every = 30000;
   try {
-    const calls = await S.api.lineCalls(line.id, line.model, S.stop && S.stop.id);
+    const r = await S.api.lineCalls(line.id, line.model, S.stop && S.stop.id);
     if (token !== S.lineToken) return;
-    const list = estimateVehicles(line.model, calls, Date.now(), line.mode);
-    map.setVehicles(list);
-    const n = list.filter((v) => v.pose(Date.now())).length;
-    if (n !== S.vehicles) {
-      S.vehicles = n;
-      if (!S.journey) renderHeadOnly();
-    }
+    every = r.every;
+    map.setVehicles(line.fleet.update(r.calls, Date.now(), r.asked));
+    countVehicles();
   } catch (e) {
-    if (e instanceof KeyError && token === S.lineToken) fail(e);
+    if (token !== S.lineToken) return;
+    if (e instanceof KeyError) fail(e); // sinon : les véhicules continuent sur leur lancée
   }
+  clearTimeout(vehTimer);
+  vehTimer = setTimeout(() => refreshVehicles(token), every);
+}
+
+function countVehicles() {
+  const n = S.line ? S.line.fleet.visible(Date.now()).length : 0;
+  if (n === S.vehicles) return;
+  S.vehicles = n;
+  if (!S.journey) renderHeadOnly();
 }
 
 function renderHeadOnly() {

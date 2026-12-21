@@ -6,6 +6,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import maplibregl from 'maplibre-gl';
 import { vehicleModel, stationGeometry, totemGeometry } from './models.js';
 import { ribbonGeometry, ribbonMaterial, RIBBON_TOP } from './ribbon.js';
+import { sideOf } from '../lib/vehicles.js';
 
 const EARTH = 40075016.686;
 const PARIS = [2.3488, 48.8534];
@@ -43,7 +44,7 @@ export class TransitLayer {
   constructor() {
     this.ground = this.pass('busy-3d-sol', true);
     this.objects = this.pass('busy-3d', false);
-    this.states = new Map(); // id du véhicule → position lissée de chaque voiture
+    this.states = new Map(); // id du véhicule → place et taille à l'écran (apparition, disparition)
     this.list = [];
     this.stops = [];
     this.selected = null;
@@ -177,11 +178,9 @@ export class TransitLayer {
     this.repaint();
   }
 
-  /** @param list [{id, poses(t, décalages en m) → [{pos, bearing}] | null}] */
+  /** @param list véhicules de la ligne (voir lib/vehicles.js) */
   setVehicles(list) {
     this.list = list;
-    const ids = new Set(list.map((v) => v.id));
-    for (const id of this.states.keys()) if (!ids.has(id)) this.states.delete(id);
     this.repaint();
   }
 
@@ -332,48 +331,44 @@ export class TransitLayer {
 
   updateVehicles(now, dt, zoom, mpp, half) {
     if (!this.line) return;
-    const { model, cars, shadows, beams } = this.ensureFleet(this.list.length);
+    for (const st of this.states.values()) st.on = false;
+    for (const v of this.journey && !this.live ? [] : this.list) {
+      const at = v.show(now);
+      if (at === null) continue;
+      const st = this.states.get(v.id);
+      if (!st || st.born !== v.born) this.states.set(v.id, { v, at, on: true, born: v.born, grow: 0 });
+      else Object.assign(st, { v, at, on: true });
+    }
+    const { model, cars, shadows, beams } = this.ensureFleet(this.states.size);
     const grow = Math.max(0.62, Math.min(2.8, 0.95 + (zoom - 11.3) * 0.33)); // plus gros quand on zoome
     const scale = Math.max(1, Math.min(900, (model.px * grow * mpp) / model.length));
-    const k = 1 - Math.exp(-dt * 5);
-    const offs = model.cars.map((c) => c.offset * scale);
     const reach = model.cars.map((c) => c.length * 0.31 * scale);
+    const offs = model.cars.flatMap((c, i) => [c.offset * scale + reach[i], c.offset * scale - reach[i]]);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
     const Z = new THREE.Vector3(0, 0, 1);
     const wide = model.width * FAT * scale;
+    const lane = wide * 0.56 * sideOf(this.line.mode); // chaque sens roule de son côté
     const z = half * RIBBON_TOP;
     let n = 0, ns = 0, nb = 0;
-    for (const v of this.journey && !this.live ? [] : this.list) {
+    for (const [id, st] of this.states) {
+      // Entre en grandissant ; en fin de service, se retire de la même façon.
+      st.grow = st.on ? Math.min(1, st.grow + dt * 3) : st.grow - dt * 3;
+      if (st.grow <= 0 && !st.on) { this.states.delete(id); continue; }
+      const g = scale * (0.3 + 0.7 * st.grow * (2 - st.grow));
       // Chaque voiture est posée sur ses deux bogies : elle pivote dans les courbes.
-      const poses = v.poses(now, offs.flatMap((o, i) => [o + reach[i], o - reach[i]]));
-      if (!poses) continue;
-      let st = this.states.get(v.id);
-      const fresh = !st;
-      if (fresh) { st = { grow: 0, scale, cars: offs.map(() => ({})) }; this.states.set(v.id, st); }
-      const rescaled = Math.abs(st.scale - scale) / scale > 0.002; // zoom en cours : pas de lissage
-      st.scale = scale;
-      st.grow = Math.min(1, st.grow + dt * 3);
-      const g = scale * (0.3 + 0.7 * st.grow);
-      st.cars.forEach((c, i) => {
+      const poses = st.v.place(st.at, offs);
+      model.cars.forEach((car, i) => {
         const a = this.local(...poses[i * 2].pos), b = this.local(...poses[i * 2 + 1].pos);
         const dx = a[0] - b[0], dy = a[1] - b[1];
         const rot = Math.hypot(dx, dy) > reach[i] * 0.4 ? Math.atan2(-dx, dy) : (-poses[i * 2].bearing * Math.PI) / 180;
-        // Chaque sens roule de son côté : les véhicules se croisent sans se traverser.
-        const x = (a[0] + b[0]) / 2 + Math.cos(rot) * wide * 0.56, y = (a[1] + b[1]) / 2 + Math.sin(rot) * wide * 0.56;
-        if (fresh || rescaled || Math.hypot(x - c.x, y - c.y) > 40 * scale) Object.assign(c, { x, y, rot });
-        else {
-          c.x += (x - c.x) * k;
-          c.y += (y - c.y) * k;
-          const d = rot - c.rot;
-          c.rot += Math.atan2(Math.sin(d), Math.cos(d)) * k;
-        }
-        q.setFromAxisAngle(Z, c.rot);
-        cars[i].setMatrixAt(n, m.compose(p.set(c.x, c.y, z), q, s.set(g * FAT, g, g * FAT)));
-        const len = model.cars[i].length * g;
-        shadows.setMatrixAt(ns++, m.compose(p.set(c.x + g * 0.7, c.y - g * 0.85, z * 1.04 + 0.05), q, s.set(wide * 1.75, len * 1.28, 1)));
+        const x = (a[0] + b[0]) / 2 + Math.cos(rot) * lane, y = (a[1] + b[1]) / 2 + Math.sin(rot) * lane;
+        q.setFromAxisAngle(Z, rot);
+        cars[i].setMatrixAt(n, m.compose(p.set(x, y, z), q, s.set(g * FAT, g, g * FAT)));
+        const len = car.length * g;
+        shadows.setMatrixAt(ns++, m.compose(p.set(x + g * 0.7, y - g * 0.85, z * 1.04 + 0.05), q, s.set(wide * 1.75, len * 1.28, 1)));
         if (!i) {
           const L = 11 * g, ahead = len / 2 + L / 2 - 0.4 * g;
-          beams.setMatrixAt(nb++, m.compose(p.set(c.x - Math.sin(c.rot) * ahead, c.y + Math.cos(c.rot) * ahead, z * 1.05 + 0.1), q, s.set(wide * 2.6, L, 1)));
+          beams.setMatrixAt(nb++, m.compose(p.set(x - Math.sin(rot) * ahead, y + Math.cos(rot) * ahead, z * 1.05 + 0.1), q, s.set(wide * 2.6, L, 1)));
         }
       });
       n++;
@@ -413,6 +408,6 @@ export class TransitLayer {
     this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert();
     if (!first) this.renderer.clearDepth(); // les véhicules restent visibles devant les bâtiments
     this.renderer.render(first ? this.low : this.high, this.camera);
-    if (!first && (this.list.length || this.selected)) this.map.triggerRepaint();
+    if (!first && (this.states.size || this.list.length || this.selected)) this.map.triggerRepaint();
   }
 }
