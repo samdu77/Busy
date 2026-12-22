@@ -76,7 +76,7 @@ export function setupSupporter(el, { offer, supporter, unlocked, demoOn, get, se
         <h3 class="label">Couleurs des boutons et de la carte</h3>${swatches('look', LOOKS)}
         <h3 class="label">Son</h3>
         <div class="group"><div class="opt sup-sound"><button class="sup-play" data-s="hear" data-fx="none" aria-label="Écouter l’ambiance Arcade">${PLAY}</button><span><b>Ambiance Arcade</b><small>Les sons d’une vieille borne de jeu</small></span>${unlocked() ? `<button class="opt-sw" role="switch" data-s="arcade" data-fx="none" aria-checked="${get('arcade') === '1'}" aria-label="Utiliser l’ambiance Arcade"><i class="sw"></i></button>` : ''}</div></div>
-        <p class="note small">Horaires, itinéraires et guidage restent gratuits pour tout le monde.${ready ? ' Le paiement et la facture sont gérés par Polar, qui t’envoie ta clé par mail.' : ''}</p>
+        <p class="note small">Horaires, itinéraires et guidage restent gratuits pour tout le monde.${ready ? ' Polar gère le paiement et la facture. Ta clé t’attend ensuite dans ton espace client.' : ''}</p>
       </div>
       <footer class="sup-foot">${footer()}</footer>`;
     if (!stage) {
@@ -93,7 +93,7 @@ export function setupSupporter(el, { offer, supporter, unlocked, demoOn, get, se
     stage.run(false);
     el.innerHTML = `<div class="t-top"><button class="icon-btn" data-s="back" aria-label="Retour">${BACK}</button><button class="icon-btn" data-s="close" data-fx="close" aria-label="Fermer">${X}</button></div>
       <div class="t-page enter"><h2>Active ta clé</h2>
-        <p>Après le paiement, ta clé s’affiche sur la page de confirmation. Tu la reçois aussi par mail.</p>
+        <p>Après le paiement, ta clé t’attend dans ton espace client Polar. Connecte-toi avec le mail de ton achat, copie la clé, puis colle-la ici.</p>
         <div class="row"><input id="s-key" class="field" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Ta clé Supporter" aria-label="Clé Supporter"><button class="btn" data-s="paste">Coller</button></div>
         <p class="t-msg" id="s-msg" role="status"></p>
         <footer><button class="btn wide primary" data-s="activate">Activer</button>${offer.portal ? link(offer.portal, 'btn wide out', 'Retrouver ma clé') : ''}</footer></div>`;
