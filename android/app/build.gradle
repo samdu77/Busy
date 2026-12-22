@@ -16,21 +16,22 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    // Clé de signature fixe (dépôt privé) : chaque nouvel APK s'installe par-dessus l'ancien.
+    // Clé de signature fixe : chaque nouvel APK s'installe par-dessus l'ancien. Le fichier est chiffré et son
+    // mot de passe n'est jamais dans le dépôt : GitHub le tient du secret BUSY_KEY_PASSWORD.
+    // Sans ce mot de passe, l'APK « release » sort sans signature.
+    def keyPass = System.getenv('BUSY_KEY_PASSWORD')?.trim()
     signingConfigs {
         busy {
-            storeFile file('busy.keystore')
-            storePassword 'busybusy'
-            keyAlias 'busy'
-            keyPassword 'busybusy'
+            storeFile = file('busy-release.p12')
+            storeType = 'PKCS12'
+            storePassword = keyPass
+            keyAlias = 'busy'
+            keyPassword = keyPass
         }
     }
     buildTypes {
-        debug {
-            signingConfig signingConfigs.busy
-        }
         release {
-            signingConfig signingConfigs.busy
+            signingConfig = keyPass ? signingConfigs.busy : null
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

@@ -30,6 +30,20 @@ jobs:
           java-version: 21
           cache: gradle
 
+      - name: Vérifier la clé de signature
+        env:
+          SECRET: ${{ secrets.BUSY_KEY_PASSWORD }}
+        run: |
+          export PASS="$(printf %s "$SECRET" | tr -d '[:space:]')"
+          if [ -z "$PASS" ]; then
+            echo "::error::Il manque le secret BUSY_KEY_PASSWORD (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+          if ! keytool -list -keystore android/app/busy-release.p12 -storetype PKCS12 -storepass:env PASS -alias busy > /dev/null 2>&1; then
+            echo "::error::Le secret BUSY_KEY_PASSWORD n'ouvre pas busy-release.p12 : recopie-le en entier."
+            exit 1
+          fi
+
       - name: Dépendances
         run: npm ci
 
@@ -44,6 +58,8 @@ jobs:
 
       - name: Build APK
         working-directory: android
+        env:
+          BUSY_KEY_PASSWORD: ${{ secrets.BUSY_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon -PbuildNumber=${{ github.run_number }}
@@ -53,6 +69,16 @@ jobs:
           mkdir -p out
           cp android/app/build/outputs/apk/release/app-release.apk out/Busy.apk
           ls -la out
+
+      # Un APK signé avec une autre clé ne pourrait pas mettre à jour celui des utilisateurs : on s'arrête avant de le publier.
+      - name: Contrôler la signature
+        env:
+          EMPREINTE: 4598f64f8f5baa5ad4e841643566676ba2fe5290e47346f618797f04f05cf531
+        run: |
+          outils="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$outils/apksigner" verify --print-certs out/Busy.apk > signature.txt
+          cat signature.txt
+          grep -q "$EMPREINTE" signature.txt
 
       - uses: actions/upload-artifact@v4
         with:
@@ -67,6 +93,6 @@ jobs:
           TAG="v1.0.${{ github.run_number }}"
           gh release create "$TAG" out/Busy.apk \
             --title "Busy $TAG" \
-            --notes "APK Android généré automatiquement. Télécharge Busy.apk ci-dessous et ouvre-le sur ton téléphone." \
+            --notes "Télécharge Busy.apk ci-dessous et ouvre-le sur ton téléphone Android. Si tu as la version 1.0.7 ou une plus ancienne, désinstalle-la d'abord : la signature de l'appli a changé." \
             --target "${{ github.sha }}" \
             --latest
