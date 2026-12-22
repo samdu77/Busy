@@ -257,7 +257,11 @@ body.searching #q-back .arrow { opacity: 1; transform: none; }
 .gap { margin-top: 10px; }
 .group { border-radius: 18px; background: var(--raised); }
 .opt { width: 100%; min-height: 66px; display: flex; align-items: center; gap: 16px; padding: 10px 16px; text-align: left; }
-.opt + .opt { border-top: 1.5px solid var(--hair); }
+.opt + .opt, .moods + .opt { border-top: 1.5px solid var(--hair); }
+.moods { padding: 0 16px 14px; transition: opacity 0.2s; }
+.moods > span { display: block; margin-bottom: 7px; font-size: 13.5px; color: var(--muted); }
+.moods .seg { background: var(--solid); }
+.moods.off { opacity: 0.4; pointer-events: none; }
 .opt span { flex: 1; min-width: 0; }
 .opt b { display: block; font-size: 16px; font-weight: 650; }
 .opt small { font-size: 13.5px; color: var(--muted); }

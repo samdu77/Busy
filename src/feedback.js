@@ -1,7 +1,17 @@
 // Réponse de l'interface à chaque geste : un son et une vibration courte, toujours les mêmes.
 import { SoundPlayer } from './lib/sound.js';
 
-const player = new SoundPlayer();
+const FILES = {
+  bois: new URL('./sounds/bois.ogg', import.meta.url).href,
+  bulles: new URL('./sounds/bulles.ogg', import.meta.url).href,
+  cristal: new URL('./sounds/cristal.ogg', import.meta.url).href,
+  transports: new URL('./sounds/transports.ogg', import.meta.url).href,
+};
+const player = new SoundPlayer(async (name) => {
+  const r = await fetch(FILES[name]);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.arrayBuffer();
+});
 
 // Vibration qui accompagne chaque son (types définis dans BusyNativePlugin).
 const FEEL = {
@@ -13,8 +23,8 @@ const FEEL = {
 // Pendant le guidage, le téléphone est souvent en poche : vibrations franches, calées sur les notes (ms).
 const BUZZ = {
   step: [60, 70, 140],
-  soon: [60, 60, 60, 60, 200, 120, 60, 60, 60, 60, 260],
-  arrive: [40, 60, 40, 60, 40, 60, 40, 80, 300],
+  soon: [55, 65, 55, 65, 200, 220, 55, 65, 55, 65, 260],
+  arrive: [40, 68, 40, 68, 40, 68, 40, 106, 300],
 };
 // Sans l'appli Android (navigateur) : durées approchantes.
 const WEB = { tick: 8, click: 14, on: 14, off: 8, confirm: [12, 60, 22], reject: [22, 50, 22] };
@@ -26,11 +36,16 @@ export const fx = {
   touch: true,
   native: null, // greffon Android
 
-  /** @param native greffon Android, ou null dans un navigateur */
-  init({ native, sound, touch }) {
+  /**
+   * @param native greffon Android, ou null dans un navigateur
+   * @param mood   ambiance sonore : bulles, bois ou cristal
+   */
+  init({ native, sound, mood, touch }) {
     this.native = native;
     this.touch = touch;
     player.enabled = sound;
+    player.setMood(mood);
+    if (sound) player.prepare();
     if (native) {
       const apply = (r) => { player.silent = !!r.silent; };
       native.ringer().then(apply).catch(() => {});
@@ -59,6 +74,8 @@ export const fx = {
   },
 
   setSound(on) { if (on) player.enabled = true; this.play(on ? 'on' : 'off'); player.enabled = on; },
+  /** Change d'ambiance et la fait entendre. */
+  async setMood(mood) { player.wake(); await player.setMood(mood); this.play('ok'); },
   setTouch(on) { this.touch = on; this.play(on ? 'on' : 'off'); },
 };
 

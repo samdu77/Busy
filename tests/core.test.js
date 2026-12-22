@@ -6,7 +6,9 @@ import { parseSiri, parseJourneys, parsePtObjects, parseLineStops, parseDepartur
 import { buildSteps, status, advance, matchDeparture, lookAhead } from '../src/lib/guide.js';
 import { demo } from '../src/api/demo.js';
 import { prim } from '../src/api/prim.js';
-import { SOUNDS, render } from '../src/lib/sound.js';
+import { MOODS, SoundPlayer } from '../src/lib/sound.js';
+import { MAP } from '../src/sounds/map.js';
+import { readFileSync } from 'node:fs';
 import { Sheet } from '../src/sheet.js';
 
 // Ligne en Y : tronc A→B puis deux branches B→C et B→D.
@@ -424,19 +426,50 @@ test('véhicules : entre quels arrêts de la liste', () => {
   }
 });
 
-test('sons : courts, propres, et d\'autant plus forts que le message compte', () => {
-  const force = {};
-  for (const name of Object.keys(SOUNDS)) {
-    const x = render(name, 44100);
-    let peak = 0, sum = 0;
-    for (const v of x) { assert.ok(Number.isFinite(v), name); peak = Math.max(peak, Math.abs(v)); }
-    for (let i = 0; i < 4410; i++) sum += (x[i] || 0) ** 2;
-    force[name] = Math.sqrt(sum / 4410);
-    assert.ok(Math.abs(peak - SOUNDS[name][1]) < 1e-6 && peak < 0.61, `${name} : crête ${peak}`);
-    assert.ok(Math.abs(x[x.length - 1]) < 1e-3, `${name} se termine en silence`);
-    assert.ok(x.length < 44100 * 1.5, `${name} est court`);
+test('sons : chaque ambiance est complète et tient dans son fichier', () => {
+  const names = Object.keys(MAP.bois);
+  assert.deepEqual(Object.keys(MAP.transports), ['bus', 'tram', 'metro', 'rer', 'train']);
+  for (const file of [...MOODS, 'transports']) {
+    if (file !== 'transports') assert.deepEqual(Object.keys(MAP[file]), names, file);
+    // Durée réelle du fichier : position du dernier bloc Ogg, en échantillons à 48 kHz.
+    const ogg = readFileSync(new URL(`../src/sounds/${file}.ogg`, import.meta.url));
+    const last = ogg.lastIndexOf('OggS');
+    const total = Number(ogg.readBigInt64LE(last + 6)) / 48000;
+    let end = 0;
+    for (const [name, takes] of Object.entries(MAP[file])) {
+      for (const [from, length] of takes) {
+        assert.ok(from >= end, `${file}/${name} ne déborde pas sur le précédent`);
+        assert.ok(length > 0.05 && length < 4, `${file}/${name} dure ${length} s`);
+        end = from + length;
+      }
+    }
+    assert.ok(end <= total, `${file} : ${end} s annoncées, ${total} s dans le fichier`);
   }
-  assert.ok(force.tap < force.main && force.main < force.step && force.tap < force.stop && force.step < force.soon * 1.5);
+  assert.ok(names.every((n) => MAP.bulles[n].length > 0) && MAP.bois.tap.length >= 3, 'plusieurs variantes pour les sons fréquents');
+});
+
+test('sons : variantes sans répétition, transports plus discrets quand ils reviennent, silence respecté', async () => {
+  const real = [globalThis.AudioContext, globalThis.OfflineAudioContext];
+  const node = () => ({ gain: { value: 1 }, connect: (n) => n });
+  globalThis.AudioContext = class { constructor() { this.state = 'running'; } createGain() { return node(); } createBufferSource() { return { connect: (n) => n, start() {} }; } resume() { return Promise.resolve(); } suspend() { return Promise.resolve(); } };
+  globalThis.OfflineAudioContext = class { decodeAudioData(x) { return Promise.resolve(x); } };
+  try {
+    const p = new SoundPlayer(async (n) => ({ n }));
+    const heard = [];
+    p.start = (buf, [from], gain) => heard.push([buf.n, from, gain]);
+    await p.prepare();
+    for (let i = 0; i < 12; i++) { p.last.tap && (p.last.tap.at = 0); p.play('tap'); }
+    assert.equal(heard.length, 12);
+    assert.ok(heard.every((h, i) => !i || h[1] !== heard[i - 1][1]), 'jamais deux fois la même prise');
+    p.play('bus'); p.play('tram');
+    assert.deepEqual(heard.slice(-2).map((h) => [h[0], h[2]]), [['transports', 1], ['transports', 0.6]]);
+    await p.setMood('cristal'); p.last = {}; p.play('tap');
+    assert.equal(heard.at(-1)[0], 'cristal');
+    const n = heard.length;
+    p.silent = true; p.last = {}; p.play('tap'); p.silent = false; p.enabled = false; p.play('main'); p.enabled = true; p.play('inconnu');
+    assert.equal(heard.length, n, 'rien en silencieux, ni quand les sons sont coupés');
+    clearTimeout(p.timer);
+  } finally { [globalThis.AudioContext, globalThis.OfflineAudioContext] = real; }
 });
 
 test('volet : suit le doigt, un cran par geste, laisse défiler la liste ouverte', () => {

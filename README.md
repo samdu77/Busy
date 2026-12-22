@@ -7,9 +7,8 @@ Appli Android des horaires de bus, tram, métro, RER et trains d'Île-de-France.
 - Volet en bas, à tirer avec le doigt, avec les prochains passages et un compte à rebours.
 - La liste des arrêts d'une ligne montre où se trouvent les véhicules, dans chaque sens.
 - La ligne regardée s’affiche en vrai volume sur la carte (bâtiments en 3D), avec des véhicules articulés qui épousent les courbes, vitres et phares allumés en thème sombre.
-
 - **Itinéraire** : partir maintenant, partir à ou arriver à une heure choisie, puis **Commencer** pour être guidé étape par étape (GPS, retards, alerte avant de descendre, recalcul).
-- **Sons et vibrations** : chaque geste a sa réponse, chaque mode de transport a son timbre. Muets quand le téléphone est en silencieux, réglables séparément.
+- **Sons et vibrations** : chaque geste a sa réponse et chaque mode de transport a son propre son. Trois ambiances au choix dans les réglages : **Bulles**, **Bois** ou **Cristal**. Muets quand le téléphone est en silencieux, réglables séparément.
 - **Tutoriel** au premier lancement pour obtenir et tester sa clé Île-de-France Mobilités.
 
 ## Installer l'APK
@@ -50,4 +49,6 @@ npm test           # tests de la logique (géométrie, positions, guidage, lectu
 npm run sync       # build web + copie dans le projet Android
 ```
 
-Structure : `src/api` (PRIM, démo), `src/lib` (géométrie, estimation des véhicules, guidage, synthèse des sons), `src/map` (carte, couche 3D, modèles), `src/sheet.js` (volet), `src/feedback.js` (sons et vibrations), `android/` (projet Capacitor).
+Structure : `src/api` (PRIM, démo), `src/lib` (géométrie, estimation des véhicules, guidage, lecture des sons), `src/sounds` (fichiers audio), `src/map` (carte, couche 3D, modèles), `src/sheet.js` (volet), `src/feedback.js` (sons et vibrations), `android/` (projet Capacitor).
+
+Les sons sont calculés, pas enregistrés : `tools/sons/synth.py` décrit les instruments, `tools/sons/palettes.py` les ambiances. Après un changement, `python3 tools/sons/build.py` régénère `src/sounds` (il faut Python avec numpy et scipy, et ffmpeg).

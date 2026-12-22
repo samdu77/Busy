@@ -1239,8 +1239,21 @@ function bind() {
       b.setAttribute('aria-checked', on);
       store.set(key, on ? '1' : '0');
       fx[set](on);
+      showMood();
     });
   }
+  const showMood = () => {
+    pickSeg($('#mood-seg'), (b) => b.dataset.mood === fx.player.mood);
+    $('#moods').classList.toggle('off', !fx.player.enabled);
+  };
+  showMood();
+  $('#mood-seg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-mood]');
+    if (!b) return;
+    store.set('ambiance', b.dataset.mood);
+    fx.setMood(b.dataset.mood);
+    showMood();
+  });
   $('#demo-btn').addEventListener('click', async () => { closePanels(); await setDemo(!S.api.demo); });
   $('#theme-seg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-theme-pref]');
@@ -1298,7 +1311,7 @@ async function start() {
   document.documentElement.dataset.theme = S.theme;
   prim.setKey(store.get('key'));
   try { S.recents = JSON.parse(store.get('recents', '[]')); } catch { /* liste illisible : on repart de zéro */ }
-  fx.init({ native: onPhone ? Native : null, sound: store.get('sound', '1') === '1', touch: store.get('touch', '1') === '1' });
+  fx.init({ native: onPhone ? Native : null, sound: store.get('sound', '1') === '1', mood: store.get('ambiance'), touch: store.get('touch', '1') === '1' });
   sheet = new Sheet($('#band'), $('#band-top'), $('#band-body'), {
     move: rideSheet,
     snap: () => fx.play('snap'),
