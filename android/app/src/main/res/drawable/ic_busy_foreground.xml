@@ -1,28 +1,17 @@
+<!-- Logo de Busy : un B qui est un bus vu de face (pare-brise, phares, pneus). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Ligne -->
-    <path
-        android:pathData="M30,76 L78,76"
-        android:strokeColor="#00A88F"
-        android:strokeWidth="4"
-        android:strokeLineCap="round" />
-    <!-- Carrosserie -->
-    <path
-        android:fillColor="#F1F2F4"
-        android:pathData="M41,31 h26 a7,7 0 0 1 7,7 v27 a4,4 0 0 1 -4,4 h-32 a4,4 0 0 1 -4,-4 v-27 a7,7 0 0 1 7,-7 z" />
-    <!-- Pare-brise -->
-    <path
-        android:fillColor="#101113"
-        android:pathData="M42,37 h24 a3,3 0 0 1 3,3 v11 h-30 v-11 a3,3 0 0 1 3,-3 z" />
-    <!-- Phares -->
-    <path
-        android:fillColor="#101113"
-        android:pathData="M39,57 h7 v4 h-7 z M62,57 h7 v4 h-7 z" />
-    <!-- Roues -->
-    <path
-        android:fillColor="#F1F2F4"
-        android:pathData="M38,69 h8 v5 a2,2 0 0 1 -2,2 h-4 a2,2 0 0 1 -2,-2 z M62,69 h8 v5 a2,2 0 0 1 -2,2 h-4 a2,2 0 0 1 -2,-2 z" />
+    <group
+        android:scaleX="0.48"
+        android:scaleY="0.48"
+        android:translateX="36.48"
+        android:translateY="30.24">
+        <path
+            android:fillColor="#17140A"
+            android:fillType="evenOdd"
+            android:pathData="M15,0 H41.5 A24.5,24.5 0 0 1 60.82,39.57 A4,4 0 0 0 61.74,45.35 A25.5,25.5 0 0 1 73,66.5 V74 A18,18 0 0 1 63,90.12 V94 A5,5 0 0 1 58,99 H52 A5,5 0 0 1 47,94 V92 H25.5 V94 A5,5 0 0 1 20.5,99 H14.5 A5,5 0 0 1 9.5,94 V90.95 A15,15 0 0 1 0,77 V15 A15,15 0 0 1 15,0 Z M20,12 H41.75 A12.25,12.25 0 0 1 54,24.25 V24.25 A12.25,12.25 0 0 1 41.75,36.5 H20 A8,8 0 0 1 12,28.5 V20 A8,8 0 0 1 20,12 Z M19.5,60 H29.3 A3.2,3.2 0 0 1 32.5,63.2 V73.8 A3.2,3.2 0 0 1 29.3,77 H19.5 A7.5,7.5 0 0 1 12,69.5 V67.5 A7.5,7.5 0 0 1 19.5,60 Z M43.7,60 H52.5 A8.5,8.5 0 0 1 61,68.5 V68.5 A8.5,8.5 0 0 1 52.5,77 H43.7 A3.2,3.2 0 0 1 40.5,73.8 V63.2 A3.2,3.2 0 0 1 43.7,60 Z" />
+    </group>
 </vector>
