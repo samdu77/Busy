@@ -1,3 +1,5 @@
+import { tint } from '../lib/looks.js';
+
 // Fond de carte sobre en niveaux de gris (tuiles vectorielles OpenFreeMap / OpenStreetMap).
 export const PALETTES = {
   dark: {
@@ -12,6 +14,17 @@ export const PALETTES = {
   },
 };
 
+/** Couleurs du fond, assorties au thème choisi (voir lib/looks.js). */
+export function paletteOf(theme, look) {
+  const p = PALETTES[theme] || PALETTES.dark;
+  if (!look || look.hue === undefined) return p;
+  const sat = theme === 'light' ? 0.42 : 0.3;
+  const soft = { water: 1.5, label: 0.5, labelMinor: 0.5 }; // l'eau se colore plus, les noms moins
+  const out = { ...p };
+  for (const [k, v] of Object.entries(p)) if (typeof v === 'string' && k !== 'light') out[k] = tint(v, look.hue, Math.min(1, sat * (soft[k] || 1)));
+  return out;
+}
+
 const cls = (...c) => ['in', ['get', 'class'], ['literal', c]];
 const w = (...stops) => ['interpolate', ['exponential', 1.5], ['zoom'], ...stops];
 // Les bâtiments sortent de terre en zoomant.
@@ -21,8 +34,8 @@ const name = ['coalesce', ['get', 'name:fr'], ['get', 'name']];
 const lightOf = (p) => ({ anchor: 'map', position: [1.3, 320, 40], color: p.light, intensity: p.sun });
 const skyOf = (p) => ({ 'sky-color': p.sky, 'horizon-color': p.horizon, 'fog-color': p.horizon, 'sky-horizon-blend': 0.7, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.6, 'atmosphere-blend': 0 });
 
-export function buildStyle(theme) {
-  const p = PALETTES[theme] || PALETTES.dark;
+export function buildStyle(theme, look) {
+  const p = paletteOf(theme, look);
   const road = (id, filter, color, width, minzoom) => ({
     id, type: 'line', source: 'omt', 'source-layer': 'transportation', minzoom, filter,
     layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -73,11 +86,11 @@ export function buildStyle(theme) {
 }
 
 /** Change les couleurs du fond sans recharger la carte. */
-export function applyPalette(map, theme) {
-  const p = PALETTES[theme] || PALETTES.dark;
+export function applyPalette(map, theme, look) {
+  const p = paletteOf(theme, look);
   map.setLight(lightOf(p));
   map.setSky(skyOf(p));
-  for (const layer of buildStyle(theme).layers) {
+  for (const layer of buildStyle(theme, look).layers) {
     if (!map.getLayer(layer.id)) continue;
     for (const [k, v] of Object.entries(layer.paint || {})) map.setPaintProperty(layer.id, k, v);
   }

@@ -502,3 +502,128 @@ test('volet : suit le doigt, un cran par geste, laisse défiler la liste ouverte
     [globalThis.innerHeight, globalThis.addEventListener, globalThis.getComputedStyle] = real;
   }
 });
+
+/* ---------- Supporter ---------- */
+
+const { Supporter, RECHECK, GRACE } = await import('../src/lib/supporter.js');
+const { LIVERIES, LOOKS, tint } = await import('../src/lib/looks.js');
+const GONE = { status: 404, data: { error: 'ResourceNotFound', detail: 'License key not found' } };
+
+/** Faux Polar : `answers` dit quoi répondre à chaque appel (valeur, ou 'panne' pour une absence de réseau). */
+function shop(answers, saved = null) {
+  const box = { t: 1e12, calls: [], saved, answers };
+  box.sup = new Supporter({
+    org: 'org-1',
+    now: () => box.t,
+    load: () => box.saved,
+    save: (s) => { box.saved = s; },
+    post: async (url, body) => {
+      const what = url.split('/').pop();
+      box.calls.push([what, body]);
+      const a = box.answers[what];
+      if (a === 'panne') throw new Error('réseau');
+      return a;
+    },
+  });
+  return box;
+}
+const ACTIVATED = { status: 200, data: { id: 'act-1', license_key: { created_at: '2026-12-01T10:00:00Z' } } };
+const GRANTED = { status: 200, data: { status: 'granted', limit_activations: 3, created_at: '2026-12-01T10:00:00Z' } };
+
+test('Supporter : une bonne clé débloque les bonus, et ils restent après un redémarrage', async () => {
+  const b = shop({ activate: ACTIVATED, validate: GRANTED });
+  assert.equal(b.sup.active, false);
+  assert.equal(await b.sup.activate('  BUSY-1234 \n5678 '), 'ok');
+  assert.deepEqual(b.calls[0][1], { key: 'BUSY-12345678', label: 'Busy Android', organization_id: 'org-1' });
+  assert.ok(b.sup.active);
+  assert.equal(new Date(b.sup.since).getUTCMonth(), 11);
+  const again = shop({ validate: GRANTED }, b.saved);
+  assert.ok(again.sup.active);
+  assert.equal(await again.sup.check(), 'skip'); // déjà vérifiée aujourd'hui
+  again.t += RECHECK;
+  assert.equal(await again.sup.check(), 'ok');
+  assert.deepEqual(again.calls[0][1], { key: 'BUSY-12345678', activation_id: 'act-1', organization_id: 'org-1' });
+});
+
+test('Supporter : chaque refus a son explication, et rien n’est enregistré', async () => {
+  const say = async (answers) => { const b = shop(answers); const r = await b.sup.activate('X'); assert.equal(b.saved, null); assert.equal(b.sup.active, false); return r; };
+  assert.equal(await shop({}).sup.activate('  '), 'empty');
+  assert.equal(await say({ activate: GONE }), 'unknown');
+  assert.equal(await say({ activate: { status: 422, data: { detail: [] } } }), 'unknown');
+  assert.equal(await say({ activate: { status: 403, data: {} }, validate: GRANTED }), 'full');
+  assert.equal(await say({ activate: { status: 403, data: {} }, validate: GONE }), 'unknown');
+  assert.equal(await say({ activate: { status: 500, data: null } }), 'server');
+  assert.equal(await say({ activate: 'panne' }), 'network');
+  // Offre créée sans limite de téléphones : l'activation est refusée, mais la clé est bonne.
+  const free = shop({ activate: { status: 403, data: {} }, validate: { status: 200, data: { ...GRANTED.data, limit_activations: null } } });
+  assert.equal(await free.sup.activate('X'), 'ok');
+  assert.ok(free.sup.active);
+});
+
+test('Supporter : fin d’abonnement nette, mais une panne ne punit personne', async () => {
+  const start = async () => { const b = shop({ activate: ACTIVATED, validate: 'panne' }); await b.sup.activate('X'); return b; };
+  // Sans réseau : les bonus tiennent deux semaines, pas plus, et reviennent avec le réseau.
+  const off = await start();
+  off.t += GRACE - 1;
+  assert.equal(await off.sup.check(), 'network');
+  assert.ok(off.sup.active);
+  off.t += 2;
+  assert.equal(off.sup.active, false);
+  off.answers.validate = GRANTED;
+  assert.equal(await off.sup.check(), 'ok');
+  assert.ok(off.sup.active);
+  // Un 404 qui ne vient pas de Polar (Wi-Fi d'hôtel, page d'erreur) ne coupe rien.
+  const wifi = await start();
+  wifi.t += RECHECK;
+  for (const r of [{ status: 404, data: '<html>' }, { status: 404, data: null }, { status: 503, data: null }]) {
+    wifi.answers.validate = r;
+    assert.equal(await wifi.sup.check(), 'network');
+    assert.ok(wifi.sup.active);
+  }
+  // Abonnement résilié : fini tout de suite. S'il est repris, tout revient.
+  wifi.answers.validate = GONE;
+  assert.equal(await wifi.sup.check(), 'ended');
+  assert.ok(!wifi.sup.active && wifi.sup.ended);
+  assert.equal(await wifi.sup.check(), 'skip');
+  wifi.t += RECHECK;
+  wifi.answers.validate = GRANTED;
+  assert.equal(await wifi.sup.check(), 'ok');
+  assert.ok(wifi.sup.active);
+});
+
+test('Supporter : retirer la clé libère le téléphone', async () => {
+  const b = shop({ activate: ACTIVATED, deactivate: 'panne' });
+  await b.sup.activate('X');
+  assert.equal(await b.sup.release(), 'network');
+  assert.ok(b.sup.active); // sans réseau, la place ne serait pas libérée : on garde la clé
+  b.answers.deactivate = { status: 204, data: null };
+  assert.equal(await b.sup.release(), 'ok');
+  assert.equal(b.saved, null);
+  assert.deepEqual(b.calls.at(-1), ['deactivate', { key: 'X', activation_id: 'act-1', organization_id: 'org-1' }]);
+});
+
+test('Supporter : toutes les livrées se construisent sur tous les véhicules', async () => {
+  const { vehicleModel } = await import('../src/map/models.js');
+  for (const mode of ['bus', 'tram', 'metro', 'rer', 'train']) {
+    const plain = vehicleModel(mode, '#00A88F');
+    for (const l of LIVERIES) {
+      const m = vehicleModel(mode, '#00A88F', l.id);
+      assert.equal(m.length, plain.length);
+      m.cars.forEach((c, i) => {
+        assert.equal(c.geometry.groups.length, 4);
+        const col = c.geometry.attributes.color.array;
+        assert.ok(col.every((v) => v >= 0 && v <= 1), `${mode} ${l.id}`);
+        if (l.id) assert.notDeepEqual(col.slice(0, 900), plain.cars[i].geometry.attributes.color.array.slice(0, 900), `${mode} ${l.id} identique`);
+      });
+    }
+  }
+});
+
+test('Supporter : les couleurs gardent la clarté du fond et un texte lisible', () => {
+  const lum = (h) => { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255].map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0); };
+  for (const l of LOOKS) {
+    assert.ok((lum(l.accent) + 0.05) / (lum('#17140A') + 0.05) > 7, l.name); // texte des boutons
+    if (l.hue === undefined) continue;
+    for (const c of ['#101113', '#2B2F36', '#F3F3F1', '#D9DDE1']) assert.ok(Math.abs(lum(tint(c, l.hue, 0.42)) - lum(c)) < 0.07, `${l.name} ${c}`);
+  }
+});

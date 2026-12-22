@@ -14,15 +14,90 @@ const WHITE = 0xf3f4f5;
 const LAMP = 0xfff6dc;
 const RED = 0xff3b30;
 const AMBER = 0xffb020;
+const PEARL = 0xdfe3e8; // base des trains
+
+/* ---------- Livrées ---------- */
+
+const hsl = (h, s, l) => new THREE.Color().setHSL(h, s, l).getHex();
+/** Couleur de la ligne en version enseigne lumineuse. */
+const vivid = (hex) => { const c = {}; new THREE.Color(hex).getHSL(c); return hsl(c.h, c.s < 0.08 ? 0 : Math.max(c.s, 0.85), Math.min(0.68, Math.max(c.l, 0.56))); };
+const GOLD = 0xf9c440, CREAM = 0xf4e9cb, GREEN = 0x1e5a3c, NIGHT = 0x16181f, SANTA = 0xc2161f;
+const LIGHTS = [0xffd84a, 0x37d67a, 0x4aa8ff, 0xff6fae]; // guirlande
+
+/**
+ * Ce que chaque livrée change au véhicule d'origine.
+ * swap : couleurs fixes remplacées ; side : bande de caisse → [partie, couleur] (rien = d'origine) ; top : toit ;
+ * mat  : aspect de la peinture ; garland : guirlande au bord du toit.
+ * band = bande (voir shell), type = w, d, s, p ou n, j = rang du panneau, u = place le long du véhicule (0 avant, 1 arrière).
+ */
+const SKINS = {
+  or: {
+    swap: [[WHITE, 0xffe09a], [PEARL, GOLD], [STEEL, 0xffeab8]],
+    side: ({ band, type, color }) => (band === 'stripe' ? ['body', color] : ['body', type === 'd' ? 0xe2a224 : GOLD]),
+    top: () => 0xffd567,
+    mat: { metalness: 0.46, roughness: 0.2 },
+  },
+  neon: {
+    swap: [[WHITE, 0x20242e], [PEARL, 0x20242e], [STEEL, 0x2c313d]],
+    side: ({ band, type, color }) => (band === 'stripe' ? ['glow', vivid(color)] : band === 'skirt' ? ['glow', new THREE.Color(vivid(color)).multiplyScalar(0.5).getHex()] : ['body', type === 'd' ? 0x262b36 : NIGHT]),
+    top: () => 0x101218,
+    mat: { metalness: 0.5, roughness: 0.3 },
+  },
+  arc: {
+    side: ({ band, u }) => (band === 'skirt' ? null : ['body', hsl(u * 0.84, 0.95, 0.5)]),
+    top: ({ u }) => hsl(u * 0.84, 0.9, 0.56),
+  },
+  retro: {
+    swap: [[WHITE, CREAM], [PEARL, CREAM], [STEEL, 0xd9cca6]],
+    side: ({ band, color }) => (band === 'skirt' ? null : ['body', band === 'low' ? GREEN : band === 'stripe' ? color : CREAM]),
+    top: () => 0xe6d9b4,
+    mat: { metalness: 0.05, roughness: 0.3 },
+  },
+  zebre: {
+    side: ({ band, j }) => (band === 'skirt' ? null : ['body', (j >> 1) % 2 ? 0x17191c : WHITE]),
+    top: ({ j }) => ((j >> 1) % 2 ? 0x17191c : WHITE),
+  },
+  noel: {
+    swap: [[STEEL, 0xf7fafc], [WHITE, 0xf7fafc], [PEARL, 0xf7fafc]],
+    side: ({ band, type }) => (band === 'skirt' ? null : ['body', band === 'low' ? (type === 'd' ? 0x14713f : SANTA) : 0xf7fafc]),
+    top: () => 0xffffff,
+    garland: true,
+  },
+};
+const PLAIN = {};
+const PAINT = { metalness: 0.08, roughness: 0.42 };
+
+/** Matériaux d'un véhicule, dans l'ordre de PARTS. */
+export function vehicleMaterials() {
+  return {
+    body: new THREE.MeshStandardMaterial({ vertexColors: true, ...PAINT }),
+    glass: new THREE.MeshStandardMaterial({ color: 0x1a242e, roughness: 0.12, metalness: 0.55 }),
+    shield: new THREE.MeshStandardMaterial({ color: 0x10161d, roughness: 0.08, metalness: 0.6 }),
+    glow: new THREE.MeshBasicMaterial({ vertexColors: true }),
+  };
+}
+
+/** Aspect de la peinture selon la livrée ; la nuit, l'intérieur est éclairé. */
+export function dressMaterials(mat, livery, night) {
+  Object.assign(mat.body, PAINT, (SKINS[livery] || PLAIN).mat);
+  mat.glass.emissive.set(night ? 0xffd08a : 0x000000);
+  mat.glass.emissiveIntensity = night ? 0.72 : 0;
+}
+
+/* ---------- Géométrie ---------- */
 
 class Builder {
-  constructor() { this.lists = { body: [], glass: [], shield: [], glow: [] }; }
+  constructor(skin = PLAIN) {
+    this.lists = { body: [], glass: [], shield: [], glow: [] };
+    this.skin = skin;
+    this.swap = new Map(skin.swap || []);
+  }
 
   add(part, geom, color) {
     const g = geom.index ? geom.toNonIndexed() : geom;
     g.deleteAttribute('uv');
     g.computeVertexNormals();
-    const c = new THREE.Color(color);
+    const c = new THREE.Color(part === 'body' && this.swap.has(color) ? this.swap.get(color) : color);
     const n = g.attributes.position.count;
     const a = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; }
@@ -73,8 +148,10 @@ const SEG = { w: 1.5, d: 1.35, s: 1.0, p: 0.16 }; // largeurs relatives : vitre,
  * levels : [z, demi-largeur relative, recul du nez en m], du bas vers le haut.
  * bands  : nature de chaque bande entre deux niveaux.
  * layout : suite de w (vitre), d (porte), s (plein), de l'avant vers l'arrière.
+ * span   : place de la voiture dans le véhicule, de 0 (avant) à 1 (arrière).
  */
-function shell(b, { L, W, levels, bands, layout, nose, noseLen = 1.2, endW = 0.8, color, base = WHITE }) {
+function shell(b, { L, W, levels, bands, layout, nose, noseLen = 1.2, endW = 0.8, color, base = WHITE, span = [0, 1] }) {
+  const { skin } = b;
   const hasF = nose === 'front' || nose === 'both';
   const hasB = nose === 'back' || nose === 'both';
   // Stations de l'avant vers l'arrière.
@@ -98,7 +175,14 @@ function shell(b, { L, W, levels, bands, layout, nose, noseLen = 1.2, endW = 0.8
     if (hasB && fromB < noseLen) { const u = 1 - fromB / noseLen; y += rake * u; k = 1 - (1 - endW) * u ** 2.2; }
     return [side * (W / 2) * w * k, y, zz];
   };
-  const sideStyle = (band, type) => {
+  const along = (j) => span[0] + ((span[1] - span[0]) * (st[j] + st[Math.min(j + 1, st.length - 1)])) / 2 / L;
+  const roof = (j) => (skin.top ? skin.top({ j, u: along(j), color }) : color);
+  const sideStyle = (band, type, j) => {
+    const glazed = band === 'win' && type !== 's';
+    const own = skin.side && !glazed && skin.side({ band, type, j, u: along(j), color });
+    return own || plainStyle(band, type);
+  };
+  const plainStyle = (band, type) => {
     if (band === 'skirt') return ['body', DARK];
     if (band === 'win') return type === 'w' || type === 'd' ? ['glass', 0xffffff] : type === 'n' ? ['shield', 0xffffff] : ['body', type === 's' ? base : PILLAR];
     if (type === 'd' && band !== 'roof') return ['body', color];
@@ -109,24 +193,30 @@ function shell(b, { L, W, levels, bands, layout, nose, noseLen = 1.2, endW = 0.8
   const top = levels.length - 1;
   for (let j = 0; j < types.length; j++) {
     for (let i = 0; i < top; i++) {
-      const [part, col] = sideStyle(bands[i], types[j]);
+      const [part, col] = sideStyle(bands[i], types[j], j);
       b.quad(part, col, at(j + 1, i, 1), at(j, i, 1), at(j, i + 1, 1), at(j + 1, i + 1, 1));
       b.quad(part, col, at(j, i, -1), at(j + 1, i, -1), at(j + 1, i + 1, -1), at(j, i + 1, -1));
     }
-    b.quad('body', color, at(j + 1, top, 1), at(j, top, 1), at(j, top, -1), at(j + 1, top, -1));
+    b.quad('body', roof(j), at(j + 1, top, 1), at(j, top, 1), at(j, top, -1), at(j + 1, top, -1));
     b.quad('body', DARK, at(j, 0, 1), at(j + 1, 0, 1), at(j + 1, 0, -1), at(j, 0, -1));
   }
   const last = st.length - 1;
   for (let i = 0; i < top; i++) {
-    const cap = (isNose) => {
-      if (!isNose || bands[i] === 'skirt') return ['body', DARK];
+    const cap = (isNose, j) => {
+      if (!isNose) return ['body', DARK];
       if (bands[i] === 'win' || bands[i] === 'mask') return ['shield', 0xffffff];
-      return ['body', bands[i] === 'up' ? base : color];
+      const own = skin.side && skin.side({ band: bands[i], type: 'n', j, u: along(j), color });
+      return own || ['body', bands[i] === 'skirt' ? DARK : bands[i] === 'up' ? base : color];
     };
-    const [pf, cf] = cap(hasF);
+    const [pf, cf] = cap(hasF, 0);
     b.quad(pf, cf, at(0, i, 1), at(0, i, -1), at(0, i + 1, -1), at(0, i + 1, 1));
-    const [pb, cb] = cap(hasB);
+    const [pb, cb] = cap(hasB, types.length - 1);
     b.quad(pb, cb, at(last, i, -1), at(last, i, 1), at(last, i + 1, 1), at(last, i + 1, -1));
+  }
+  if (skin.garland) {
+    st.forEach((_, j) => {
+      for (const s of [-1, 1]) { const [x, y, z] = at(j, top - 1, s); b.box('glow', LIGHTS[(j + (s > 0 ? 2 : 0)) % LIGHTS.length], 0.2, 0.2, 0.2, x, y, z - 0.1); }
+    });
   }
   // Feux : blancs à l'avant du véhicule, rouges à l'arrière.
   const lamps = (dir, col, zz, x, w, h) => {
@@ -160,11 +250,13 @@ function bogies(b, L, W, r = 0.42) {
 }
 
 /** Rame de trois voitures : motrice avant, voiture centrale, motrice arrière. */
-function trainset({ end, mid, gap, W, spec, extra, lamp }) {
-  return ['front', null, 'back'].map((nose) => {
-    const b = new Builder();
+function trainset({ end, mid, gap, W, spec, extra, lamp, skin }) {
+  const total = 2 * end + mid;
+  return ['front', null, 'back'].map((nose, i) => {
+    const b = new Builder(skin);
     const L = nose ? end : mid;
-    const s = shell(b, { ...spec, L, W, nose, layout: nose === 'back' ? [...spec.layout].reverse().join('') : nose ? spec.layout : spec.midLayout });
+    const from = [0, end, end + mid][i];
+    const s = shell(b, { ...spec, L, W, nose, span: [from / total, (from + L) / total], layout: nose === 'back' ? [...spec.layout].reverse().join('') : nose ? spec.layout : spec.midLayout });
     if (nose === 'front') s.lamps(1, LAMP, ...lamp);
     if (nose === 'back') s.lamps(-1, RED, ...lamp);
     // Soufflet entre les voitures.
@@ -175,8 +267,8 @@ function trainset({ end, mid, gap, W, spec, extra, lamp }) {
   });
 }
 
-function bus(color) {
-  const b = new Builder();
+function bus(color, skin) {
+  const b = new Builder(skin);
   const L = 11.5, W = 2.6;
   const s = shell(b, {
     L, W, color, nose: 'both', noseLen: 0.7, endW: 0.86, layout: 'dwwdwwws',
@@ -193,8 +285,9 @@ function bus(color) {
   return { cars: [{ geometry: b.build(), length: L, gap: 0 }], px: 36 };
 }
 
-function tram(color) {
+function tram(color, skin) {
   const cars = trainset({
+    skin,
     end: 8.6, mid: 6.4, gap: 0.55, W: 2.5, lamp: [0.82, 0.72, 0.36, 0.16],
     spec: {
       color, noseLen: 2.1, endW: 0.68, layout: 'dwdw', midLayout: 'wdw',
@@ -210,8 +303,9 @@ function tram(color) {
   return { cars, px: 54 };
 }
 
-function metro(color) {
+function metro(color, skin) {
   const cars = trainset({
+    skin,
     end: 9.4, mid: 9, gap: 0.5, W: 2.5, lamp: [1.12, 0.78, 0.34, 0.2],
     spec: {
       color, noseLen: 0.9, endW: 0.88, layout: 'dwdwd', midLayout: 'dwdwd',
@@ -226,8 +320,9 @@ function metro(color) {
   return { cars, px: 56 };
 }
 
-function rer(color) {
+function rer(color, skin) {
   const cars = trainset({
+    skin,
     end: 11.6, mid: 10.6, gap: 0.55, W: 2.95, lamp: [1.3, 0.92, 0.4, 0.2],
     spec: {
       color, noseLen: 2.4, endW: 0.76, layout: 'wdwwd', midLayout: 'dwwwd',
@@ -243,11 +338,12 @@ function rer(color) {
   return { cars, px: 66 };
 }
 
-function train(color) {
+function train(color, skin) {
   const cars = trainset({
+    skin,
     end: 12.4, mid: 10.6, gap: 0.55, W: 2.9, lamp: [1.3, 0.66, 0.42, 0.15],
     spec: {
-      color, base: 0xdfe3e8, noseLen: 4.2, endW: 0.5, layout: 'dwwdw', midLayout: 'wdwdw',
+      color, base: PEARL, noseLen: 4.2, endW: 0.5, layout: 'dwwdw', midLayout: 'wdwdw',
       levels: [[0.45, 0.95, 0.15], [0.85, 1, 0], [1.42, 1, 0.12], [1.72, 1, 0.5], [2.8, 0.98, 2.3], [3.2, 0.92, 2.95], [3.45, 0.68, 3.6]],
       bands: ['skirt', 'low', 'stripe', 'win', 'up', 'roof'],
     },
@@ -263,11 +359,14 @@ function train(color) {
 const BUILDERS = { bus, tram, metro, rer, train };
 const cache = new Map();
 
-/** Voitures d'un véhicule, teintées à la couleur de la ligne : [{geometry, length, offset}], de l'avant vers l'arrière. */
-export function vehicleModel(mode, color) {
-  const key = mode + color;
+/**
+ * Voitures d'un véhicule, teintées à la couleur de la ligne : [{geometry, length, offset}], de l'avant vers l'arrière.
+ * @param livery livrée exclusive (voir SKINS), vide pour celle d'origine
+ */
+export function vehicleModel(mode, color, livery = '') {
+  const key = [mode, color, livery].join();
   if (cache.has(key)) return cache.get(key);
-  const { cars, px } = (BUILDERS[mode] || bus)(new THREE.Color(color).getHex());
+  const { cars, px } = (BUILDERS[mode] || bus)(new THREE.Color(color).getHex(), SKINS[livery] || PLAIN);
   const length = cars.reduce((t, c, i) => t + c.length + (i ? c.gap : 0), 0);
   let y = length / 2;
   cars.forEach((c, i) => {

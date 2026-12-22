@@ -2,7 +2,7 @@
 // ambiance, dans un seul fichier compressé ; la carte dit où commence chacun.
 import { MAP } from '../sounds/map.js';
 
-export const MOODS = ['bulles', 'bois', 'cristal'];
+export const MOODS = ['bulles', 'bois', 'cristal', 'arcade']; // arcade : bonus Supporter
 const RIDES = 'transports'; // sons des modes de transport, communs à toutes les ambiances
 
 const IDLE = 8000; // ms sans son : au-delà, on libère la sortie audio (batterie)
@@ -42,8 +42,8 @@ export class SoundPlayer {
   }
 
   /** À appeler pendant un geste de l'utilisateur : le navigateur l'exige pour ouvrir le son. */
-  wake() {
-    if (!this.enabled || this.silent) return;
+  wake(anyway = false) {
+    if ((!this.enabled && !anyway) || this.silent) return;
     if (!this.ctx) {
       const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
       if (!Ctx) return;
@@ -76,6 +76,15 @@ export class SoundPlayer {
     const go = () => { if (Date.now() - now < 400) this.start(this.ready.get(file), takes[take], gain); }; // trop tard : on se tait
     if (this.ctx.state === 'running' && this.ready.has(file)) go();
     else Promise.all([this.fetch(file), this.ctx.resume()]).then(go).catch(() => {});
+  }
+
+  /** Fait entendre un son d'une autre ambiance, sans la choisir. @returns faux si le téléphone est en silencieux */
+  sample(mood, name) {
+    if (this.silent) return false;
+    this.wake(true);
+    if (this.ctx) Promise.all([this.fetch(mood), this.ctx.resume()]).then(() => this.start(this.ready.get(mood), MAP[mood][name][0], 1)).catch(() => {});
+    if (this.log) this.log.push([Date.now(), name, 0, mood]);
+    return true;
   }
 
   start(buffer, [from, length], gain) {

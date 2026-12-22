@@ -1,21 +1,22 @@
 // Carte : fond gris, tracé de la ligne en relief, arrêts, itinéraire, couche 3D.
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { buildStyle, applyPalette, PALETTES } from './style.js';
+import { buildStyle, applyPalette, paletteOf } from './style.js';
 import { TransitLayer } from './three-layer.js';
 import { bbox } from '../lib/geo.js';
 
 const empty = () => ({ type: 'FeatureCollection', features: [] });
 
 export class MapView {
-  constructor(el, theme, handlers = {}) {
+  constructor(el, theme, handlers = {}, look = null) {
     this.theme = theme;
+    this.look = look;
     this.handlers = handlers;
     this.pad = { top: 96, bottom: 220, left: 36, right: 36 };
     this.layer3d = new TransitLayer();
     this.map = new maplibregl.Map({
       container: el,
-      style: buildStyle(theme),
+      style: buildStyle(theme, look),
       center: [2.3488, 48.8534],
       zoom: 11.3,
       pitch: 52,
@@ -65,7 +66,7 @@ export class MapView {
   }
 
   paintTheme() {
-    const p = PALETTES[this.theme];
+    const p = paletteOf(this.theme, this.look);
     const map = this.map;
     if (!map.getLayer('stops-label')) return;
     map.setPaintProperty('stops-label', 'text-color', this.theme === 'dark' ? '#C9CDD3' : '#3F444B');
@@ -76,8 +77,16 @@ export class MapView {
 
   setTheme(theme) {
     this.theme = theme;
-    applyPalette(this.map, theme);
+    applyPalette(this.map, theme, this.look);
     this.paintTheme();
+  }
+
+  /** Couleurs du thème choisi et livrée des véhicules. */
+  setLook(look, livery) {
+    this.layer3d.setLivery(livery);
+    if (look === this.look) return;
+    this.look = look;
+    this.ready.then(() => this.setTheme(this.theme));
   }
 
   setPadding(top, bottom) {

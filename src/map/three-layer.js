@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import maplibregl from 'maplibre-gl';
-import { vehicleModel, stationGeometry, totemGeometry } from './models.js';
+import { vehicleModel, vehicleMaterials, dressMaterials, stationGeometry, totemGeometry } from './models.js';
 import { ribbonGeometry, ribbonMaterial, RIBBON_TOP } from './ribbon.js';
 import { sideOf } from '../lib/vehicles.js';
 
@@ -52,6 +52,8 @@ export class TransitLayer {
     this.line = null;
     this.live = false; // guidage : véhicules visibles pendant un itinéraire
     this.dark = true;
+    this.livery = ''; // livrée des véhicules (bonus Supporter)
+    this.asleep = false; // carte cachée par une page : plus d'animation
     this.fleet = null;
     this.lastFrame = 0;
     this.setOrigin(PARIS);
@@ -83,10 +85,7 @@ export class TransitLayer {
       s.userData = { sun, sky };
     }
     this.mat = {
-      body: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.08 }),
-      glass: new THREE.MeshStandardMaterial({ color: 0x1a242e, roughness: 0.12, metalness: 0.55 }),
-      shield: new THREE.MeshStandardMaterial({ color: 0x10161d, roughness: 0.08, metalness: 0.6 }),
-      glow: new THREE.MeshBasicMaterial({ vertexColors: true }),
+      ...vehicleMaterials(),
       matte: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }),
       ribbon: ribbonMaterial(),
       ghost: ribbonMaterial(0.5), // rappel du tracé à travers les bâtiments
@@ -135,6 +134,19 @@ export class TransitLayer {
     if (this.renderer) this.paint();
   }
 
+  setLivery(id) {
+    if (id === this.livery) return;
+    this.livery = id;
+    if (!this.renderer) return;
+    this.dropFleet();
+    this.paint();
+  }
+
+  sleep(on) {
+    this.asleep = on;
+    if (!on) this.repaint();
+  }
+
   paint() {
     const d = this.dark;
     for (const s of [this.low, this.high]) {
@@ -142,9 +154,7 @@ export class TransitLayer {
       s.userData.sky.intensity = d ? 0.75 : 0.7;
       s.environmentIntensity = d ? 0.45 : 0.42;
     }
-    // La nuit, l'intérieur des voitures est éclairé.
-    this.mat.glass.emissive.set(d ? 0xffd08a : 0x000000);
-    this.mat.glass.emissiveIntensity = d ? 0.72 : 0;
+    dressMaterials(this.mat, this.livery, d);
     this.mat.shadow.opacity = d ? 0.7 : 0.34;
     this.mat.beam.opacity = d ? 0.55 : 0;
     this.beaconMat.uniforms.uAlpha.value = d ? 0.6 : 0.42;
@@ -242,7 +252,7 @@ export class TransitLayer {
     if (this.fleet && this.fleet.size >= n) return this.fleet;
     this.dropFleet();
     const size = Math.max(24, n * 2);
-    const model = vehicleModel(this.line.mode, this.line.color);
+    const model = vehicleModel(this.line.mode, this.line.color, this.livery);
     const mats = [this.mat.body, this.mat.glass, this.mat.shield, this.mat.glow];
     const cars = model.cars.map((c) => this.instanced(this.high, c.geometry, mats, size));
     const shadows = this.instanced(this.low, this.plane, this.mat.shadow, size * model.cars.length);
@@ -408,6 +418,6 @@ export class TransitLayer {
     this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert();
     if (!first) this.renderer.clearDepth(); // les véhicules restent visibles devant les bâtiments
     this.renderer.render(first ? this.low : this.high, this.camera);
-    if (!first && (this.states.size || this.list.length || this.selected)) this.map.triggerRepaint();
+    if (!first && !this.asleep && (this.states.size || this.list.length || this.selected)) this.map.triggerRepaint();
   }
 }

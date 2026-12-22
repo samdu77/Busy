@@ -2,6 +2,7 @@
 import { SoundPlayer } from './lib/sound.js';
 
 const FILES = {
+  arcade: new URL('./sounds/arcade.ogg', import.meta.url).href,
   bois: new URL('./sounds/bois.ogg', import.meta.url).href,
   bulles: new URL('./sounds/bulles.ogg', import.meta.url).href,
   cristal: new URL('./sounds/cristal.ogg', import.meta.url).href,
@@ -38,7 +39,7 @@ export const fx = {
 
   /**
    * @param native greffon Android, ou null dans un navigateur
-   * @param mood   ambiance sonore : bulles, bois ou cristal
+   * @param mood   ambiance sonore (voir MOODS)
    */
   init({ native, sound, mood, touch }) {
     this.native = native;

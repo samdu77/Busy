@@ -212,6 +212,28 @@ def gong(f, rng, length=0.8, soft=1.0, tick=0.29):
     return y
 
 
+def chip(notes, length=1.0, duty=0.25, hold=0.0, gap=0.02, soft=6500, slide=1.0):
+    """Puce sonore d'une vieille console : onde rectangulaire, volume en marches d'escalier.
+
+    notes : une note, ou plusieurs jouées en boucle très vite (l'« accord » des machines à une voix).
+    duty : part haute de l'onde (0.5 = creux, 0.125 = nasillard) ; hold : maintien avant la chute, en s ;
+    slide : la hauteur file jusqu'à ce rapport pendant le maintien.
+    """
+    notes = [notes] if isinstance(notes, (str, int, float)) else list(notes)
+    fs = np.array([NOTE[n] if isinstance(n, str) else n for n in notes], float)
+    d = hold + 0.34 * length + 0.02
+    t = T(d)
+    f = fs[(t / gap).astype(int) % len(fs)] * slide ** np.clip(t / max(hold, 0.001), 0, 1)
+    ph = 2 * np.pi * np.cumsum(f) / SR
+    y = np.zeros(len(t))
+    for k in range(1, int(12000 / fs.min() / min(1, slide)) + 1):  # bande limitée : pas de repliement
+        y += np.sin(np.pi * k * duty) / k * np.cos(k * ph) * np.exp(-((k * f) / soft) ** 2)
+    frame = np.floor(t * 60) / 60
+    env = np.round(15 * np.exp(-np.maximum(0, frame - hold) / (0.075 * length))) / 15
+    env = np.convolve(env, np.hanning(int(0.0022 * SR)) / np.hanning(int(0.0022 * SR)).sum(), 'same')
+    return fade(y * env, 0.0008, 0.004)
+
+
 def breath(d, f0, f1, rng, q=1.3, color=0.6, peak=0.45):
     """Souffle : bruit filtré autour d'une hauteur qui glisse de f0 à f1."""
     n = noise(d, rng, color)

@@ -9,6 +9,11 @@ import { buildLineModel, Fleet, sideOf } from './lib/vehicles.js';
 import { shortestTree, dist, bearing } from './lib/geo.js';
 import { buildSteps, status as stepStatus, advance, matchDeparture, isFresh, lookAhead } from './lib/guide.js';
 import { setupTutorial } from './tutorial.js';
+import { setupSupporter } from './supporter.js';
+import { Supporter } from './lib/supporter.js';
+import { LOOKS, byId } from './lib/looks.js';
+import { OFFER } from './offer.js';
+import { postJSON } from './api/http.js';
 import { Sheet } from './sheet.js';
 import { fx } from './feedback.js';
 
@@ -68,6 +73,16 @@ const S = {
   route: { from: null, to: null, active: 'from' },
   when: { mode: 'now', at: 0 },
 };
+// Abonnement : la clé reçue après le paiement est vérifiée une fois par jour au plus.
+const supporter = new Supporter({
+  org: OFFER.org,
+  post: (url, body) => postJSON(url, body, { 'Polar-Version': '2026-10' }),
+  load: () => { try { return JSON.parse(store.get('supporter')); } catch { return null; } },
+  save: (s) => store.set('supporter', s ? JSON.stringify(s) : ''),
+});
+/** Les bonus sont ouverts aux abonnés, et à tout le monde dans la démo. */
+const unlocked = () => supporter.active || !!S.api.demo;
+
 let map;
 let sheet;
 let depTimer = 0;
@@ -86,9 +101,24 @@ function applyTheme() {
   document.documentElement.dataset.theme = S.theme;
   pickSeg($('#theme-seg'), (b) => b.dataset.themePref === S.themePref);
   if (map) map.ready.then(() => map.setTheme(S.theme));
-  if (onPhone) {
-    StatusBar.setStyle({ style: S.theme === 'dark' ? Style.Dark : Style.Light }).catch(() => {});
-  }
+  barStyle(S.theme === 'dark');
+}
+
+/** Icônes de la barre d'état : claires sur fond sombre. */
+function barStyle(dark) {
+  if (onPhone) StatusBar.setStyle({ style: dark ? Style.Dark : Style.Light }).catch(() => {});
+}
+
+/** Livrée, couleurs et ambiance réservées aux Supporters ; sinon, l'apparence d'origine. */
+function applyLook() {
+  const on = unlocked();
+  const look = byId(LOOKS, on ? store.get('look') : '');
+  const root = document.documentElement;
+  root.style.setProperty('--accent', look.accent);
+  if (look.id) root.dataset.look = look.id; else delete root.dataset.look;
+  if (map) map.setLook(look, on ? store.get('livree') : '');
+  const mood = on && store.get('arcade') === '1' ? 'arcade' : store.get('ambiance');
+  if (mood !== fx.player.mood) fx.player.setMood(mood);
 }
 
 /** Sélecteur à trois choix : la pastille jaune glisse jusqu'au bouton choisi. */
@@ -99,6 +129,7 @@ function pickSeg(seg, chosen) {
     b.setAttribute('aria-pressed', on);
     if (on) seg.style.setProperty('--i', i);
   });
+  seg.classList.toggle('none', !seg.querySelector('.on'));
 }
 
 function fixInsets() {
@@ -318,7 +349,7 @@ function homeView() {
         : `<button class="chip" data-again="${esc(r.id)}" data-fx="stop">${ICON.pin}${esc(r.name)}</button>`)),
     ];
   const sub = S.api.demo ? 'Lignes et horaires fictifs. Choisis une ligne.' : key ? 'Cherche une ligne ou un arrêt, ou regarde autour de toi.' : 'Ajoute ta clé gratuite pour voir les vrais horaires.';
-  return ['<div class="title home"><h1>On va où ?</h1></div>', `<p class="hint">${sub}</p><div class="chips">${chips.join('')}</div>`];
+  return [`<div class="title home"><h1>On va où ?</h1></div>${supporter.active ? '<button class="sup-pill" id="sup-pill" data-fx="open">Supporter</button>' : ''}`, `<p class="hint">${sub}</p><div class="chips">${chips.join('')}</div>`];
 }
 
 function stopView(now, closeBtn) {
@@ -1059,13 +1090,19 @@ const openedPanel = () => document.querySelector('.panel:not([hidden]):not(.out)
 
 function openPanel(id) {
   closeSearch();
+  if (id !== 'supporter') { supportPage.hide(); barStyle(S.theme === 'dark'); }
   for (const p of document.querySelectorAll('.panel')) {
     p.classList.remove('out');
     p.hidden = p.id !== id;
   }
   syncBack();
+  if (map) map.layer3d.sleep(true); // la carte est cachée : inutile de l'animer
   if (id === 'tuto') tutorial.show();
+  if (id === 'supporter') supportPage.show();
   if (id === 'settings') {
+    $('#sup-sub').textContent = supporter.active ? 'Merci ! Choisis tes livrées et tes couleurs' : 'Livrées 3D, couleurs et sons exclusifs';
+    $('#sup-price').textContent = supporter.active ? '' : `${OFFER.price}/mois`;
+    showMood();
     $('#key').value = store.get('key');
     $('#demo-btn').textContent = S.api.demo ? 'Quitter la démo' : 'Lancer la démo (données fictives)';
   }
@@ -1084,6 +1121,8 @@ function closePanels() {
   const p = openedPanel();
   if (!p) return;
   if (p.contains(document.activeElement)) document.activeElement.blur();
+  if (p.id === 'supporter') { supportPage.hide(); barStyle(S.theme === 'dark'); renderBand(); }
+  map.layer3d.sleep(false);
   p.classList.add('out');
   setTimeout(() => { if (p.classList.contains('out')) { p.hidden = true; p.classList.remove('out'); } }, 150);
   syncBack();
@@ -1104,7 +1143,10 @@ function syncBack() {
 
 function goBack() {
   const p = openedPanel();
-  if (p) { if (p.id !== 'tuto' || !tutorial.back()) closePanels(); return; }
+  if (p) {
+    if (p.id === 'supporter') { if (!supportPage.back()) openPanel('settings'); } else if (p.id !== 'tuto' || !tutorial.back()) closePanels();
+    return;
+  }
   if (searching()) return closeSearch();
   if (sheet.snap === 'high') return sheet.to('low');
   if (S.guide) return;
@@ -1118,6 +1160,7 @@ async function setDemo(on) {
   if (S.guide) stopGuide();
   S.api = on ? demo : prim;
   store.set('demo', on ? '1' : '');
+  applyLook();
   S.route = { from: null, to: null, active: 'from' };
   $('#from').value = ''; $('#to').value = '';
   reset();
@@ -1159,6 +1202,7 @@ function bind() {
   $('#when-date').addEventListener('change', onWhenInput);
   $('#when-time').addEventListener('change', onWhenInput);
   $('#tuto-btn').addEventListener('click', () => openPanel('tuto'));
+  $('#sup-btn').addEventListener('click', () => openPanel('supporter'));
   $('#band-handle').addEventListener('click', () => sheet.toggle());
   $('#band').addEventListener('pointerdown', () => { pressed = true; }, { capture: true, passive: true });
   for (const type of ['pointerup', 'pointercancel']) {
@@ -1178,6 +1222,7 @@ function bind() {
     else if (b.id === 'g-prev') goStep(S.guide.i - 1, true);
     else if (b.id === 'g-redo') recalc();
     else if (b.id === 'tuto-chip') openPanel('tuto');
+    else if (b.id === 'sup-pill') openPanel('supporter');
     else if (b.id === 'band-close') closeView();
     else if (b.id === 'retry') selectStop(S.stop, { lineId: S.filterLine, fly: false });
     else if (b.id === 'near-btn') aroundMe();
@@ -1242,15 +1287,12 @@ function bind() {
       showMood();
     });
   }
-  const showMood = () => {
-    pickSeg($('#mood-seg'), (b) => b.dataset.mood === fx.player.mood);
-    $('#moods').classList.toggle('off', !fx.player.enabled);
-  };
   showMood();
   $('#mood-seg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-mood]');
     if (!b) return;
     store.set('ambiance', b.dataset.mood);
+    store.set('arcade', '');
     fx.setMood(b.dataset.mood);
     showMood();
   });
@@ -1264,10 +1306,19 @@ function bind() {
   });
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyTheme);
   document.addEventListener('visibilitychange', () => {
+    if (openedPanel() && openedPanel().id === 'supporter') supportPage.pause(document.hidden);
     if (document.hidden) return;
     if (S.stop) loadDepartures(false);
     if (S.line) refreshVehicles(S.lineToken);
   });
+}
+
+/** Ambiance choisie dans les réglages. Arcade se choisit sur la page Supporter. */
+function showMood() {
+  const arcade = fx.player.mood === 'arcade';
+  pickSeg($('#mood-seg'), (b) => b.dataset.mood === fx.player.mood);
+  $('#mood-label').textContent = arcade ? 'Ambiance : Arcade' : 'Ambiance';
+  $('#moods').classList.toggle('off', !fx.player.enabled);
 }
 
 async function saveKey(k) {
@@ -1305,6 +1356,31 @@ const tutorial = setupTutorial($('#tuto'), {
   near: () => { closePanels(); aroundMe(); },
 });
 
+const supportPage = setupSupporter($('#supporter'), {
+  offer: OFFER,
+  supporter,
+  unlocked,
+  demoOn: () => !!S.api.demo,
+  get: (k) => store.get(k),
+  set: (k, v) => store.set(k, v),
+  apply: applyLook,
+  play: (name) => fx.play(name),
+  hear: (mood) => fx.player.sample(mood, 'arrive'),
+  paste: async () => (onPhone ? (await Native.paste()).text : navigator.clipboard.readText()),
+  demo: async () => { closePanels(); await setDemo(true); },
+  close: closePanels,
+  toast,
+  bar: (stage) => barStyle(stage || S.theme === 'dark'),
+});
+
+/** Contrôle discret de l'abonnement au démarrage. */
+async function checkSupporter() {
+  if (await supporter.check() !== 'ended') return;
+  applyLook();
+  renderBand();
+  toast('Ton abonnement Supporter est terminé. Merci pour ton soutien !');
+}
+
 async function start() {
   fixInsets();
   S.theme = resolveTheme();
@@ -1324,15 +1400,17 @@ async function start() {
       const s = S.line.stops.find((x) => x.id === id);
       if (s) { fx.play('stop'); selectStop({ id: s.id, name: s.name, lon: s.lon, lat: s.lat }, { lineId: S.line.id, fly: false }); }
     },
-  });
+  }, byId(LOOKS, supporter.active ? store.get('look') : ''));
   if (onPhone) Native.addListener('back', goBack);
   addEventListener('keydown', (e) => { if (e.key === 'Escape') goBack(); });
   addEventListener('resize', syncPad);
   bind();
+  applyLook();
   applyTheme();
   renderBand();
+  checkSupporter();
   setInterval(tick, 1000);
-  window.__busy = { S, map, fx, sheet };
+  window.__busy = { S, map, fx, sheet, supporter };
   const params = new URLSearchParams(location.search);
   if (params.has('demo') || store.get('demo') === '1') await setDemo(true);
   else if (!prim.hasKey() && store.get('tuto') !== 'vu') openPanel('tuto');

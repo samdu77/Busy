@@ -75,6 +75,7 @@
       <button class="icon-btn" data-close data-fx="close" aria-label="Fermer"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
     <div class="panel-body">
+      <button id="sup-btn" class="sup-card" data-fx="open"><span><b>Busy Supporter</b><small id="sup-sub"></small></span><em id="sup-price"></em></button>
       <label class="label" for="key">Clé Île-de-France Mobilités (PRIM)</label>
       <div class="row">
         <input id="key" class="field" type="password" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Colle ta clé ici">
@@ -86,7 +87,7 @@
       <div class="group">
         <button class="opt" id="opt-sound" role="switch" data-fx="none"><span><b>Sons</b><small>Muets quand le téléphone est en silencieux</small></span><i class="sw"></i></button>
         <div class="moods" id="moods">
-          <span>Ambiance</span>
+          <span id="mood-label">Ambiance</span>
           <div class="seg" id="mood-seg">
             <button data-mood="bulles" data-fx="none">Bulles</button>
             <button data-mood="bois" data-fx="none">Bois</button>
@@ -105,11 +106,13 @@
 
       <h3 class="label">Découvrir</h3>
       <button id="demo-btn" class="btn wide">Lancer la démo (données fictives)</button>
-      <p class="note small">Horaires : Île-de-France Mobilités (PRIM). Fond de carte : OpenStreetMap, OpenFreeMap. La position des véhicules est estimée à partir des prochains passages en temps réel : Île-de-France Mobilités ne publie pas leur position GPS.</p>
+      <p class="note small">Horaires : contient des informations d’Île-de-France Mobilités (PRIM), mises à disposition aux conditions de la <a href="https://prim.iledefrance-mobilites.fr/fr/licences" target="_blank" rel="noopener">Licence Mobilités</a>. Busy n’est pas une appli officielle. Fond de carte : OpenStreetMap, OpenFreeMap. La position des véhicules est estimée à partir des prochains passages en temps réel : Île-de-France Mobilités ne publie pas leur position GPS.</p>
     </div>
   </section>
 
   <section id="tuto" class="panel tuto" hidden></section>
+
+  <section id="supporter" class="panel sup" aria-label="Supporter" hidden></section>
 
   <div id="toast" class="toast" role="status" hidden></div>
   <script type="module" src="/src/main.js"></script>
