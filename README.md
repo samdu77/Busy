@@ -34,7 +34,7 @@ Un abonnement facultatif, pour soutenir Busy et débloquer des bonus :
 
 Tout s'essaie dans l'appli avant de payer. Les horaires, les itinéraires et le guidage restent gratuits pour tout le monde.
 
-**S'abonner** : dans les réglages de Busy, ouvre *Supporter*. [Polar](https://polar.sh) gère le paiement, la TVA et la facture. Ta clé t'attend ensuite dans ton [espace client](https://polar.sh/busy-app/portal?locale=fr) : colle-la dans Busy, sur trois téléphones au maximum.
+**S'abonner** : dans les réglages de Busy, ouvre *Supporter*. [Polar](https://polar.sh) gère le paiement, la TVA et la facture. Ta clé t'attend ensuite dans ton [espace client](https://polar.sh/busy/portal?locale=fr) : colle-la dans Busy, sur trois téléphones au maximum.
 
 **Résilier** : à tout moment, dans ce même espace client.
 
