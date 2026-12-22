@@ -1,70 +1,80 @@
-# Busy
+<p align="center"><img src="docs/busy.png" width="640" alt="Busy"></p>
 
-Appli Android des horaires de bus, tram, métro, RER et trains d'Île-de-France.
+<h3 align="center">Les bus, trams, métros, RER et trains d'Île-de-France sur une carte 3D</h3>
 
-- Carte sobre en niveaux de gris (thème sombre ou clair).
-- Barre de recherche en haut (arrêts, gares, lignes) et bouton **Itinéraire** (point A → point B).
-- Volet en bas, à tirer avec le doigt, avec les prochains passages et un compte à rebours.
-- La liste des arrêts d'une ligne montre où se trouvent les véhicules, dans chaque sens.
-- La ligne regardée s’affiche en vrai volume sur la carte (bâtiments en 3D), avec des véhicules articulés qui épousent les courbes, vitres et phares allumés en thème sombre.
-- **Itinéraire** : partir maintenant, partir à ou arriver à une heure choisie, puis **Commencer** pour être guidé étape par étape (GPS, retards, alerte avant de descendre, recalcul).
-- **Sons et vibrations** : chaque geste a sa réponse et chaque mode de transport a son propre son. Trois ambiances au choix dans les réglages : **Bulles**, **Bois** ou **Cristal**. Muets quand le téléphone est en silencieux, réglables séparément.
-- **Supporter** : abonnement facultatif à 2,99 €/mois. Six livrées 3D exclusives (Or, Néon, Arc-en-ciel, Rétro, Zèbre, Noël), quatre thèmes de couleur pour les boutons et la carte, l'ambiance sonore Arcade et le badge Supporter. Horaires, itinéraires et guidage restent gratuits pour tout le monde. Tout s'essaie sur la page et dans la démo.
-- **Tutoriel** au premier lancement pour obtenir et tester sa clé Île-de-France Mobilités.
+<p align="center">Appli Android gratuite et sans pub.</p>
 
-## Installer l'APK
+<p align="center"><a href="https://github.com/samdu77/Busy/releases/latest/download/Busy.apk"><b>Télécharger Busy.apk</b></a></p>
 
-Chaque envoi sur la branche `main` compile un APK avec GitHub Actions et le publie. Lancée à la main sur une autre branche, la compilation sert de vérification : rien n'est publié.
+## Ce que fait Busy
 
-1. Ouvre l'onglet **Releases** du dépôt.
-2. Télécharge `Busy.apk` de la dernière version.
-3. Ouvre le fichier sur le téléphone et autorise l'installation.
+- **Prochains passages** : cherche un arrêt, une gare ou une ligne, et suis le compte à rebours. Le temps réel s'affiche partout où le réseau le fournit, sinon l'horaire prévu.
+- **Carte 3D** : les véhicules de la ligne roulent sur leur tracé, entre les bâtiments. Leur position est estimée d'après les horaires, car le réseau ne publie pas leur GPS.
+- **Itinéraire** : pars maintenant ou à l'heure de ton choix, puis touche **Commencer**. Busy te guide étape par étape et te prévient avant de descendre.
+- **Sons et vibrations** : chaque transport a son propre son. Tout se règle, et tout se coupe.
 
-## Clé PRIM (obligatoire pour les vrais horaires)
+## Installer
 
-Les horaires viennent des API PRIM d'Île-de-France Mobilités, qui demandent une clé personnelle gratuite :
+1. Télécharge [Busy.apk](https://github.com/samdu77/Busy/releases/latest/download/Busy.apk) sur un téléphone Android (version 6 ou plus récente).
+2. Ouvre le fichier et autorise l'installation.
+3. Suis le tutoriel de l'appli pour obtenir ta clé gratuite Île-de-France Mobilités : c'est elle qui donne accès aux vrais horaires. Sans clé, une démo montre l'appli avec des lignes fictives.
 
-1. Crée un compte sur <https://prim.iledefrance-mobilites.fr>.
-2. Dans ton compte, génère un jeton d'authentification.
-3. Dans Busy : bouton réglages (à droite de la recherche) → colle la clé → **Enregistrer**.
+Si tu as la version 1.0.7 ou une plus ancienne, désinstalle-la d'abord : la signature de l'appli a changé.
 
-La clé reste uniquement sur le téléphone. Sans clé, le bouton **Lancer la démo** montre l'appli avec des lignes et des horaires fictifs.
+## Supporter, 2,99 € par mois
 
-## Ce qu'il faut savoir
+<p align="center"><img src="docs/supporter.png" width="560" alt="La page Supporter de Busy : un bus doré et un métro néon en 3D"></p>
 
-- **Position des véhicules** : Île-de-France Mobilités ne publie pas la position GPS des véhicules, Busy l'estime. Toutes les 30 secondes, il demande en une requête les prochains passages à tous les arrêts de la ligne, relie d'arrêt en arrêt ceux qui appartiennent au même véhicule, puis le fait rouler sur le tracé avec des accélérations et des arrêts réalistes, en gardant son identité d'une mise à jour à l'autre. C'est une estimation, pas une position exacte.
-- Si l'API par ligne n'est pas ouverte pour ta clé, Busy interroge à la place huit arrêts de la ligne, une fois par minute.
-- Le temps réel n'est pas disponible sur tous les arrêts du réseau : dans ce cas, Busy affiche les horaires théoriques (indiqué dans le bandeau).
+Un abonnement facultatif, pour soutenir Busy et débloquer des bonus :
+
+- six livrées 3D pour les véhicules : Or, Néon, Arc-en-ciel, Rétro, Zèbre et Noël ;
+- quatre thèmes de couleur pour les boutons et la carte ;
+- l'ambiance sonore Arcade ;
+- le badge Supporter.
+
+Tout s'essaie dans l'appli avant de payer. Les horaires, les itinéraires et le guidage restent gratuits pour tout le monde.
+
+**S'abonner** : dans les réglages de Busy, ouvre *Supporter*. [Polar](https://polar.sh) gère le paiement, la TVA et la facture. Ta clé t'attend ensuite dans ton [espace client](https://polar.sh/busy-app/portal?locale=fr) : colle-la dans Busy, sur trois téléphones au maximum.
+
+**Résilier** : à tout moment, dans ce même espace client.
+
+## Vie privée
+
+Busy n'a pas de serveur et ne collecte rien. Ta clé, tes recherches récentes et tes réglages restent sur ton téléphone. L'appli contacte seulement :
+
+- Île-de-France Mobilités pour les horaires et les itinéraires, avec ta position si tu l'utilises ;
+- OpenFreeMap pour le fond de carte ;
+- Polar si tu actives une clé Supporter.
+
+## Une question, un problème ?
+
+Ouvre un ticket dans l'onglet [Issues](https://github.com/samdu77/Busy/issues).
 
 ## Données
 
-- Horaires, lignes, arrêts, itinéraires : API PRIM (prochains passages SIRI Lite et calculateur Navitia).
-- Fond de carte : OpenStreetMap via OpenFreeMap.
+Horaires, lignes et itinéraires : contient des informations d'Île-de-France Mobilités ([PRIM](https://prim.iledefrance-mobilites.fr)), mises à disposition aux conditions de la [Licence Mobilités](https://prim.iledefrance-mobilites.fr/fr/licences). Fond de carte : © OpenStreetMap, via OpenFreeMap.
 
-## Développement
+Busy est une appli indépendante, sans lien avec Île-de-France Mobilités, la RATP ou la SNCF.
+
+## Pour les développeurs
 
 ```bash
 npm install
 npm run dev        # appli dans le navigateur (ajoute ?demo à l'adresse pour la démo)
-npm test           # tests de la logique (géométrie, positions, guidage, lecture des API)
+npm test           # tests de la logique (géométrie, positions, guidage, lecture des API, abonnement)
 npm run sync       # build web + copie dans le projet Android
 ```
 
-Structure : `src/api` (PRIM, démo), `src/lib` (géométrie, estimation des véhicules, guidage, lecture des sons), `src/sounds` (fichiers audio), `src/map` (carte, couche 3D, modèles), `src/sheet.js` (volet), `src/feedback.js` (sons et vibrations), `android/` (projet Capacitor).
+**Structure** : `src/api` (PRIM, démo), `src/lib` (géométrie, estimation des véhicules, guidage, sons, abonnement), `src/map` (carte, couche 3D, modèles), `src/sounds` (fichiers audio), `src/sheet.js` (volet), `src/supporter.js` (page Supporter), `android/` (projet Capacitor).
 
-Les sons sont calculés, pas enregistrés : `tools/sons/synth.py` décrit les instruments, `tools/sons/palettes.py` les ambiances. Après un changement, `python3 tools/sons/build.py` régénère `src/sounds` (il faut Python avec numpy et scipy, et ffmpeg).
+**Position des véhicules** : toutes les 30 secondes, Busy demande en une requête les prochains passages à tous les arrêts de la ligne, relie d'arrêt en arrêt ceux qui appartiennent au même véhicule, puis le fait rouler sur le tracé avec des accélérations et des arrêts réalistes. Si cette requête n'est pas ouverte pour ta clé, il interroge à la place huit arrêts de la ligne, une fois par minute.
 
-## Ouvrir l'abonnement Supporter
+**Sons** : ils sont calculés, pas enregistrés. `tools/sons/synth.py` décrit les instruments, `tools/sons/palettes.py` les ambiances. Après un changement, `python3 tools/sons/build.py` régénère `src/sounds` (il faut Python avec numpy et scipy, et ffmpeg).
 
-Le paiement passe par [Polar](https://polar.sh), qui vend l'abonnement en son nom : il encaisse, gère la TVA, envoie la facture et la clé. Busy vérifie la clé, il n'y a pas de serveur à tenir. Tant que `src/offer.js` est vide, le bouton d'achat affiche « Bientôt disponible ».
+**Abonnement** : `src/offer.js` contient le prix, le lien de paiement et l'organisation Polar, qui sont publics. L'appli fait vérifier la clé par Polar une fois par jour au plus. Sans réseau, les bonus restent 14 jours. À la fin de l'abonnement, l'appli reprend son apparence d'origine et garde les choix pour un retour.
 
-1. Crée un compte sur polar.sh, puis une organisation « Busy ». Dans *Settings → Payments*, choisis l'euro comme devise par défaut.
-2. Dans *Products*, crée « Busy Supporter » : abonnement mensuel, 2,99 €. Description : « Bonus numériques pour l'appli Busy : six livrées 3D pour les véhicules, quatre thèmes de couleur, l'ambiance sonore Arcade et le badge Supporter. » Polar refuse les dons : l'offre doit rester une vente de contenu numérique.
-3. Ajoute à ce produit l'avantage *License Keys* : préfixe `BUSY`, 3 activations au maximum, sans date d'expiration.
-4. Dans *Checkout Links*, crée le lien de paiement de ce produit.
-5. Dans *Finance → Account*, vérifie ton identité, relie ton compte bancaire et envoie le dossier. Les paiements s'ouvrent quand il est accepté.
-6. Remplis `src/offer.js` : `checkout` (le lien de paiement), `org` (l'*Organization ID* des réglages) et `portal` (`https://polar.sh/<nom>/portal`, où l'on résilie). Ces trois valeurs sont publiques. Une clé secrète (`polar_oat_…`) ne doit jamais aller dans le dépôt.
+**Publication** : chaque envoi sur `main` compile l'APK, contrôle sa signature et le publie dans *Releases*. Lancée à la main sur une autre branche, la compilation sert de vérification et ne publie rien. La clé de signature `android/app/busy-release.p12` est chiffrée ; son mot de passe n'est que dans le secret GitHub `BUSY_KEY_PASSWORD`. Empreinte SHA-256 du certificat :
 
-La clé est contrôlée une fois par jour au plus. Sans réseau, les bonus restent 14 jours. Quand l'abonnement s'arrête, l'appli reprend son apparence d'origine et garde les choix pour un retour.
-
-Si Busy est publié un jour sur le Play Store, il faudra suivre les règles de paiement de Google pour cette version.
+```
+45:98:F6:4F:8F:5B:AA:5A:D4:E8:41:64:35:66:67:6B:A2:FE:52:90:E4:73:46:F6:18:79:7F:04:F0:5C:F5:31
+```
